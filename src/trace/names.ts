@@ -1,38 +1,69 @@
 /** Names for people. They don't identify anything: two functions can have the same name. */
 
+import { shortUse } from './function-use.ts';
 import type { FunctionKind, FunctionRecord, ScriptRecord } from './types.ts';
 
-/** How many anonymous functions around an anonymous function its name mentions. */
+/** How many functions without a name the name of a function inside of them mentions. */
 const MAX_NESTED_NAMES = 3;
 
-/** The function's name, or a description such as `loadUser > arrow fn 2`, for the second unnamed arrow in `loadUser`. */
+/** What a name needs to know about a function. */
+export interface NamedFunction {
+	/** Empty for a function without a name. */
+	name: string;
+	kind: FunctionKind;
+	/** What the code around it does with it, such as `filter((name) => …)`. */
+	use?: string | undefined;
+}
+
+/** How to find out more about a function. */
+interface Surroundings<T> {
+	parentOf: (fn: T) => T | undefined;
+	/** The functions that are directly in the same function, with the function itself. */
+	siblingsOf: (fn: T) => readonly T[];
+	positionOf: (fn: T) => { line: number; column: number };
+}
+
+/** The function's name, or a description such as `loadUser › filter((user) => …)` if it has none. */
 export function functionName(script: ScriptRecord, fn: FunctionRecord): string {
+	return describeFunction(fn, {
+		parentOf: ({ parent }) => script.functions[parent],
+		siblingsOf: ({ parent }) => script.functions.filter((other) => other.parent === parent),
+		positionOf: (fn) => fn,
+	});
+}
+
+/** The same for functions from anywhere. */
+export function describeFunction<T extends NamedFunction>(fn: T, surroundings: Surroundings<T>): string {
 	const parts: string[] = [];
-	let current: FunctionRecord | undefined = fn;
+	let current: T | undefined = fn;
 	while (current && current.name === '' && current.kind !== 'toplevel' && parts.length < MAX_NESTED_NAMES) {
-		parts.unshift(unnamedFunction(current.kind, ordinalAmongSiblings(script, current)));
-		current = script.functions[current.parent];
+		const use = useOf(current);
+		parts.unshift(current === fn ? use + positionIfAmbiguous(current, use, surroundings) : shortUse(use));
+		current = surroundings.parentOf(current);
 	}
-	// Callbacks at the top level of a script are common, and "(top level) > " in front of them says nothing.
+	// Callbacks at the top level of a script are common, and "(top level) › " in front of them says nothing.
 	if (current && (current.kind !== 'toplevel' || parts.length === 0)) {
-		parts.unshift(current.kind === 'toplevel' ? '(top level)' : current.name);
+		const name = current.kind === 'toplevel' ? '(top level)' : current.name;
+		if (name) parts.unshift(name);
 	}
-	return printable(parts.join(' > '));
+	return printable(parts.join(' › '));
 }
 
-/** What to call a function without a name, such as `arrow fn 2`. */
-export function unnamedFunction(kind: FunctionKind, ordinal: number): string {
-	return `${kind === 'arrow' ? 'arrow fn' : kind} ${ordinal}`;
+/** Recordings of older versions don't have the use. */
+function useOf({ use, kind }: NamedFunction): string {
+	return use ?? (kind === 'arrow' ? '() => …' : `${kind} () {…}`);
 }
 
-/** Position among the unnamed functions of the same kind and parent. Unlike a line number, it survives most edits. */
-function ordinalAmongSiblings(script: ScriptRecord, fn: FunctionRecord): number {
-	let ordinal = 1;
-	for (let index = Math.max(fn.parent + 1, 0); index < fn.index; index++) {
-		const other = script.functions[index]!;
-		if (other.parent === fn.parent && other.kind === fn.kind && other.name === '') ordinal++;
-	}
-	return ordinal;
+/** Two functions can be used for the same. Then the line tells them apart, or the column in minified code. */
+function positionIfAmbiguous<T extends NamedFunction>(
+	fn: T,
+	use: string,
+	{ siblingsOf, positionOf }: Surroundings<T>,
+): string {
+	const others = siblingsOf(fn).filter((other) => other !== fn && other.name === '' && useOf(other) === use);
+	if (others.length === 0) return '';
+	const { line, column } = positionOf(fn);
+	return others.some((other) => positionOf(other).line === line) ? `:${line}:${column}` : `:${line}`;
 }
 
 /** A short name for a script that is the same for different versions, such as `main-*.js` for `/assets/main-4f3a9c21.js?v=2`. */

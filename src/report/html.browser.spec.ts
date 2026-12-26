@@ -554,7 +554,7 @@ describe.each([
 		expect(await tree.locator('.row.different').textContent()).toMatch(/^renderInDocument the versions differ here$/);
 		expect(await tree.locator('.row').count()).toBe(8);
 		await tree.getByRole('button', { name: 'Calls in Cart#total' }).click();
-		expect(await tree.locator('.row').nth(5).innerText()).toBe('Cart#total > arrow fn 1 12 times');
+		expect(await tree.locator('.row').nth(5).innerText()).toBe('Cart#total › reduce((sum, item) => …) 12 times');
 		expect(problems).toEqual([]);
 	});
 

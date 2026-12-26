@@ -79,7 +79,7 @@ describe('formatIssues()', () => {
 		expect(issueWith([track], track)).toContain('- **B** (`shop.example`) calls `track` instead.\n');
 		expect(issueWith([missing.a!], missing.a)).toContain('- **B** (`shop.example`) calls another `trackView`.\n');
 		expect(issueWith([native, track])).toContain(
-			"- **B** (`shop.example`) calls the browser's `push` of another frame or `track` instead.\n",
+			'- **B** (`shop.example`) calls `[native, other frame] push` or `track` instead.\n',
 		);
 	});
 

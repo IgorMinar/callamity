@@ -64,6 +64,15 @@ describe('markTiming()', () => {
 		]);
 	});
 
+	it('finds a function without a name again if it is at another position', () => {
+		const report = reportWith([finding('f', 'then(() => …):12:5'), finding('f', 'then(() => …) › map((x) => …):3')]);
+		markTiming(report, reportWith([finding('f', 'then(() => …):14')]));
+		expect(shown(report)).toEqual([
+			['then(() => …):12:5', undefined, undefined],
+			['then(() => …) › map((x) => …):3', 'timing', undefined],
+		]);
+	});
+
 	it('marks everything if nothing is left', () => {
 		const report = reportWith([finding('f', 'race')]);
 		markTiming(report, equivalentReport());

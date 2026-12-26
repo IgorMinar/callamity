@@ -325,7 +325,7 @@ describe('formatText', () => {
 		report.b.label = 'as a web fragment';
 		const text = formatText(report, { recordings });
 		expect(text).toContain(
-			'summary: "native" and "as a web fragment" executions start to diverge in `r#render`: "native" calls `r#render > function 2`, but "as a web fragment" calls `r#render > function 1`.',
+			'summary: "native" and "as a web fragment" executions start to diverge in `r#render`: "native" calls `r#render › (function (e, t) {…})():1:475`, but "as a web fragment" calls `r#render › (function (e, t) {…})():1:397`.',
 		);
 		expect(text).toContain('\na: native, 5 recordings, ');
 		const sentences = text.match(/^(?:summary|details| {2}(?:what|doubt|counts|next)): .*/gm)!;

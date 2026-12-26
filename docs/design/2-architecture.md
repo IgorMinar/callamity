@@ -119,6 +119,10 @@ With a scenario, `withPauses()` changes how the user behaves in these runs: they
 
 `addValues()` then compares them. A value counts if every run of one version has it, and none of the other. If one version has no such value, the report shows the ones that both have, and says so. An expression comes first if everything that it's computed from is the same in both versions, because that's where they start to differ. It doesn't if it reads a property of an object of the application, because the difference then comes from the code that set the property. For an expression in a loop, `stepDifferences()` looks for a call in each version that starts in the same way, and lists the steps in which they differ. If there are several, it takes the ones that have the most in common.
 
+### Names
+
+Most functions have no name of their own, and numbers such as "arrow fn 2" say nothing. So the instrumenter notes what the code does with such a function, for example `then((user) => …)`, as `use` in the recording. `functionName()` puts the names of the functions around it in front. It only adds the line, or also the column, if two functions of a script would have the same name.
+
 ### Conditions
 
 `explain()` also says why only one version makes a call, for the first ten findings about one. The values above are sets for a whole run, which isn't enough: a function runs in many situations, and its conditions differ between them. So `__ftT()` also writes the values into the event log, between the calls. Two more hooks only do that:

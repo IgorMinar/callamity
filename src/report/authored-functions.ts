@@ -1,11 +1,14 @@
 import { type Node, parseSync, visitorKeys } from 'oxc-parser';
-import { unnamedFunction } from '../trace/names.ts';
+import { FunctionUses } from '../trace/function-use.ts';
+import { describeFunction } from '../trace/names.ts';
 import type { FunctionKind } from '../trace/types.ts';
 
 /** A function in the code that the developer wrote, before a bundler or compiler changed it. */
 export interface AuthoredFunction {
 	/** Empty for an anonymous function. A method is `Class#method`, and a static method `Class.method`. */
 	name: string;
+	/** What the code around a function without a name does with it. */
+	use?: string;
 	kind: FunctionKind;
 	/** The function around this one. */
 	parent: AuthoredFunction | undefined;
@@ -22,9 +25,7 @@ type AnyNode = Node & { [key: string]: unknown };
 
 /** Finds all functions of an authored file. Returns an empty list when the file can't be parsed. */
 export function findAuthoredFunctions(source: string, text: string): AuthoredFunction[] {
-	const isMarkup = /\.(vue|svelte|astro|html?)(\?|$)/i.test(source);
-	const code = isMarkup ? blankMarkup(text) : text;
-
+	const code = codeOf(source, text);
 	for (const lang of languagesOf(source)) {
 		try {
 			const { program, errors } = parseSync('source', code, { lang, sourceType: 'unambiguous' });
@@ -75,20 +76,17 @@ export function functionBetween(
 	return others.length === 0 ? only : undefined;
 }
 
-/** The name, or a description such as `loadUser > arrow fn 2`, for the second unnamed arrow function in `loadUser`. */
-export function describeFunction(functions: readonly AuthoredFunction[], fn: AuthoredFunction): string {
-	const parts: string[] = [];
-	let current: AuthoredFunction | undefined = fn;
-	while (current && !current.name && parts.length < 3) {
-		const { kind, parent, headStart }: AuthoredFunction = current;
-		const earlier = functions.filter(
-			(other) => other.parent === parent && other.kind === kind && !other.name && other.headStart < headStart,
-		);
-		parts.unshift(unnamedFunction(kind, earlier.length + 1));
-		current = parent;
-	}
-	if (current?.name) parts.unshift(current.name);
-	return parts.join(' > ');
+/** The same names as the ones of the recorder, such as `loadUser › filter((user) => …)`. */
+export function nameOf(
+	functions: readonly AuthoredFunction[],
+	fn: AuthoredFunction,
+	positionAt: (offset: number) => { line: number; column: number },
+): string {
+	return describeFunction(fn, {
+		parentOf: ({ parent }) => parent,
+		siblingsOf: ({ parent }) => functions.filter((other) => other.parent === parent),
+		positionOf: ({ position }) => positionAt(position),
+	});
 }
 
 /** Expressions that run like a function, but that the developer didn't write as one. */
@@ -96,7 +94,12 @@ function isInitializer(kind: FunctionKind): boolean {
 	return kind === 'field' || kind === 'static-field' || kind === 'param-default';
 }
 
-function languagesOf(source: string): ('jsx' | 'ts' | 'tsx')[] {
+/** The text with only its scripts, if it's a file such as `Cart.vue`. */
+export function codeOf(source: string, text: string): string {
+	return /\.(vue|svelte|astro|html?)(\?|$)/i.test(source) ? blankMarkup(text) : text;
+}
+
+export function languagesOf(source: string): ('jsx' | 'ts' | 'tsx')[] {
 	const extension = /\.([a-z]+)(?:\?.*)?$/i.exec(source)?.[1]?.toLowerCase();
 	switch (extension) {
 		case 'ts':
@@ -145,6 +148,7 @@ const NOWHERE = { name: '', nameStart: -1, statementStart: Infinity };
 
 function collectFunctions(program: AnyNode): AuthoredFunction[] {
 	const functions: AuthoredFunction[] = [];
+	const uses = new FunctionUses();
 	// A stack instead of recursion, because generated code can nest thousands of levels deep.
 	const pending: Visit[] = [{ ...NOWHERE, node: program, className: '', parent: undefined, isParameter: false }];
 
@@ -156,7 +160,8 @@ function collectFunctions(program: AnyNode): AuthoredFunction[] {
 		const { node, nameStart, statementStart, parent } = visit;
 		const position = nameStart >= 0 ? nameStart : node.start;
 		const headStart = Math.min(statementStart, position, node.start);
-		return add({ name, kind, parent, position, headStart, headEnd, end: node.end });
+		const use = name === '' && kind !== 'static-block' ? { use: uses.describe(node) } : {};
+		return add({ name, ...use, kind, parent, position, headStart, headEnd, end: node.end });
 	};
 	/** Adds a method, and visits its parts. */
 	const addMethod = (visit: Visit, { key, value }: MemberNode, name: string, kind: FunctionKind): Visit[] => {
@@ -174,6 +179,7 @@ function collectFunctions(program: AnyNode): AuthoredFunction[] {
 
 	for (let visit = pending.pop(); visit; visit = pending.pop()) {
 		const { node, className, parent } = visit;
+		uses.visit(node);
 		const children: Visit[] = [];
 		/** Visits a child that gets a name from its surroundings. */
 		const named = (child: unknown, name: string, nameStart: number, extra: Partial<Visit> = {}): void => {

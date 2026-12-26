@@ -434,15 +434,15 @@ describe('the report', () => {
 	});
 
 	it.each([
-		[{ from: 'browser', name: 'push' }, "the browser's `push`", ''],
+		[{ from: 'browser', name: 'push' }, '`[native] push`', ''],
 		[
 			{ from: 'browser', name: 'push', ofAnotherFrame: true },
-			"the browser's `push` of another frame",
+			'`[native, other frame] push`',
 			' Each frame has its own functions of the browser.',
 		],
-		[{ from: 'script', name: 'push' }, "`push` from a script that isn't recorded", ''],
-		[{ from: 'script', name: '' }, "a function without a name from a script that isn't recorded", ''],
-		[{ from: 'unknown', name: '' }, 'a function of unknown origin, such as a proxy', ''],
+		[{ from: 'script', name: 'push' }, '`[not recorded] push`', ''],
+		[{ from: 'script', name: '' }, '`[not recorded] function`', ''],
+		[{ from: 'unknown', name: '' }, '`[bound or proxy] function`', ''],
 	] as const)('says what is known about a function that is not recorded: %o', (alternative, words, note) => {
 		const text = textFor({
 			kind: 'callee',
@@ -468,10 +468,10 @@ describe('the report', () => {
 		);
 		const several = [instead, ...['x', 'y', 'z'].map((name) => ({ from: 'browser', name }) as const)];
 		expect(textFor({ ...reason, alternatives: several.slice(0, 2) })).toContain(
-			", but in B, it runs one of several others: `patched` (/app.js:1:35) or the browser's `x`\n",
+			', but in B, it runs one of several others: `patched` (/app.js:1:35) or `[native] x`\n',
 		);
 		expect(textFor({ ...reason, missingIn: 'a', alternatives: several })).toContain(
-			"\n  next: Find out why `history.push` is another function in A. There, it's `patched` (/app.js:1:35), the browser's `x`, the browser's `y` or 1 more.\n",
+			"\n  next: Find out why `history.push` is another function in A. There, it's `patched` (/app.js:1:35), `[native] x`, `[native] y` or 1 more.\n",
 		);
 	});
 });

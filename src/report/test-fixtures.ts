@@ -2,7 +2,7 @@
 import { type Node, parseSync, Visitor } from 'oxc-parser';
 import type { DiffReport, FunctionRef, ModeSummary, PathStep } from '../diff/types.ts';
 import type { FunctionRecord, Recording, ScriptRecord } from '../trace/types.ts';
-import { describeFunction, findAuthoredFunctions } from './authored-functions.ts';
+import { findAuthoredFunctions, nameOf } from './authored-functions.ts';
 import type { TreeLine } from './html-data.ts';
 import { SourceText, TOP_LEVEL } from './source-maps.ts';
 
@@ -230,7 +230,10 @@ export function functionRef(recording: Recording, url: string, snippet?: string)
 	// The same names as in src/trace/names.ts.
 	const functions = findAuthoredFunctions('script.js', source);
 	const described = functions.find((fn) => fn.end === end && fn.headStart <= start && start <= fn.headEnd);
-	const name = snippet === undefined ? TOP_LEVEL : describeFunction(functions, described!);
+	const name =
+		snippet === undefined
+			? TOP_LEVEL
+			: nameOf(functions, described!, (offset) => new SourceText(source).positionAt(offset));
 	return { name, location: { script: script.hash, url, line, column } };
 }
 

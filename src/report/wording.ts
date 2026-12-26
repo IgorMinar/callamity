@@ -29,6 +29,8 @@ type PhrasePart = string | FunctionRef | Version | Place | Code;
 /** An expression or a value from the application. It can have any characters. */
 export interface Code {
 	readonly code: string;
+	/** What it means, for a tooltip. */
+	readonly tip?: string;
 }
 
 const A: Version = { version: 'a' };
@@ -289,7 +291,7 @@ function describeAlternatives(
 	placeOf?: (fn: FunctionRef) => Place,
 ): Phrase {
 	const names = alternatives.slice(0, MAX_ALTERNATIVES).map((fn): Phrase => {
-		if (!('location' in fn)) return describeUnrecorded(fn);
+		if (!('location' in fn)) return [describeUnrecorded(fn)];
 		return placeOf ? phrase`${fn} (${placeOf(fn)})` : [fn];
 	});
 	const more = alternatives.length - names.length;
@@ -300,15 +302,26 @@ function describeAlternatives(
 	});
 }
 
-/** For example "the browser's `addEventListener` of another frame". */
-function describeUnrecorded({ from, name, ofAnotherFrame }: UnrecordedFunction): Phrase {
+/** In the style of a debugger, for example `[native] push`. The details are only in the tooltip. */
+export function describeUnrecorded({ from, name, ofAnotherFrame }: UnrecordedFunction): Code {
 	switch (from) {
 		case 'browser':
-			return phrase`the browser's ${{ code: name }}${ofAnotherFrame ? ' of another frame' : ''}`;
+			return ofAnotherFrame
+				? {
+						code: `[native, other frame] ${name}`,
+						tip: `The browser's own ${name}(), but the one of another frame. Each frame has its own functions of the browser.`,
+					}
+				: { code: `[native] ${name}`, tip: `The browser's own ${name}()` };
 		case 'script':
-			return phrase`${name ? { code: name } : 'a function without a name'} from a script that isn't recorded`;
+			return {
+				code: `[not recorded] ${name || 'function'}`,
+				tip: "A function of a script that isn't recorded, such as one of a browser extension",
+			};
 		case 'unknown':
-			return ['a function of unknown origin, such as a proxy'];
+			return {
+				code: '[bound or proxy] function',
+				tip: "The browser doesn't say what this function is. It's a proxy, or it was created with bind().",
+			};
 	}
 }
 

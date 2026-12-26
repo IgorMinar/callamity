@@ -28,6 +28,8 @@ describe('checkRecordingInfo()', () => {
 describe('checkScripts()', () => {
 	it('accepts what the recorder writes', () => {
 		expect(() => checkScripts(scripts)).not.toThrow();
+		// Older versions didn't write the use of a function.
+		expect(() => checkScripts([{ ...script, functions: [{ ...topLevel, use: 'then(() => …)' }] }])).not.toThrow();
 	});
 
 	it.each([
@@ -35,6 +37,7 @@ describe('checkScripts()', () => {
 		[[{ ...script, functions: [null] }], '[0].functions[0] should be an object'],
 		[[{ ...script, baseId: -1 }], '[0].baseId should be a positive integer or zero'],
 		[[{ ...script, functions: [{ ...topLevel, index: 1 }] }], '[0].functions[0].index should be 0'],
+		[[{ ...script, functions: [{ ...topLevel, use: 1 }] }], '[0].functions[0].use should be a string'],
 		// It would be its own enclosing function.
 		[[{ ...script, functions: [{ ...topLevel, parent: 0 }] }], '[0].functions[0].parent should be the index'],
 	])('names what is wrong in %j', (value, message) => {

@@ -1,3 +1,4 @@
+import { FunctionUses } from '../trace/function-use.ts';
 import type { FunctionKind, FunctionRecord, ScriptKind } from '../trace/types.ts';
 import { findEvalUses, type EvalUses } from './eval-uses.ts';
 import { PROLOGUES, TEXTS, withId, withName } from './insertions.ts';
@@ -161,6 +162,7 @@ class Instrumenter {
 	#evalUses: EvalUses | undefined;
 	/** Expressions whose value nothing uses. */
 	readonly #unused = new Set<Node>();
+	readonly #uses = new FunctionUses();
 	/** The functions, if they are already known, to find the ones that get probes. */
 	readonly #knownFunctions: readonly FunctionRecord[] | undefined;
 	readonly #probes: Probe[] = [];
@@ -243,7 +245,8 @@ class Instrumenter {
 		const index = this.#functions.length;
 		const arity = isFunction(node) ? node.params.length : 0;
 		const position = { start, end: node.end, line: 0, column: 0 };
-		this.#functions.push({ index, name, kind, ...position, parent, arity, textHash: '', shapeHash: '' });
+		const use = name === '' && isFunction(node) ? { use: this.#uses.describe(node) } : {};
+		this.#functions.push({ index, name, ...use, kind, ...position, parent, arity, textHash: '', shapeHash: '' });
 		this.#nodes.push(node);
 		const { textHash } = this.#knownFunctions?.[index] ?? {};
 		if (textHash !== undefined && this.#options.focus?.includes(textHash)) this.#addProbes(node, index);
@@ -429,6 +432,7 @@ class Instrumenter {
 	}
 
 	#visitNode(node: Node, scope: Scope, target: Node | string | undefined): void {
+		this.#uses.visit(node);
 		switch (node.type) {
 			case 'ParenthesizedExpression':
 				return this.#visit(node.expression, scope, target);

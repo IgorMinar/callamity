@@ -5,7 +5,7 @@ import { causeName, functionName, printable, printableLines, scriptName, without
 import type { FunctionRecord, ScriptRecord } from './types.ts';
 
 function createFunction(index: number, parent: number, kind: FunctionRecord['kind'], name = ''): FunctionRecord {
-	const position = { start: 0, end: 0, line: 1, column: 1 };
+	const position = { start: 0, end: 0, line: 1, column: index };
 	return { index, parent, kind, name, ...position, arity: 0, textHash: '', shapeHash: '' };
 }
 
@@ -43,24 +43,50 @@ describe('scriptName()', () => {
 });
 
 describe('functionName()', () => {
-	it('describes functions without a name by their place', () => {
+	it('describes functions without a name by what the code does with them', () => {
 		const functions = [
 			createFunction(0, -1, 'toplevel'),
 			createFunction(1, 0, 'function', 'loadUser'),
-			createFunction(2, 1, 'arrow'),
-			createFunction(3, 1, 'arrow'),
-			createFunction(4, 3, 'function'),
-			createFunction(5, 0, 'arrow'),
+			{ ...createFunction(2, 1, 'arrow'), use: 'filter((user) => …)' },
+			{ ...createFunction(3, 1, 'arrow'), use: 'then((user) => …)' },
+			{ ...createFunction(4, 3, 'function'), use: 'return function () {…}' },
+			{ ...createFunction(5, 0, 'arrow'), use: 'setTimeout(() => …)' },
 		];
 		const script = createScript({ functions });
 		expect(functions.map((fn) => functionName(script, fn))).toEqual([
 			'(top level)',
 			'loadUser',
-			'loadUser > arrow fn 1',
-			'loadUser > arrow fn 2',
-			'loadUser > arrow fn 2 > function 1',
-			'arrow fn 1',
+			'loadUser › filter((user) => …)',
+			'loadUser › then((user) => …)',
+			'loadUser › then(…) › return function () {…}',
+			'setTimeout(() => …)',
 		]);
+	});
+
+	it('adds the line to names that would be the same, or the column', () => {
+		const use = 'then(() => …)';
+		const functions = [
+			createFunction(0, -1, 'toplevel'),
+			{ ...createFunction(1, 0, 'arrow'), use },
+			{ ...createFunction(2, 0, 'arrow'), use, line: 7 },
+			{ ...createFunction(3, 0, 'arrow'), use, line: 7 },
+		];
+		const script = createScript({ functions });
+		expect(functions.slice(1).map((fn) => functionName(script, fn))).toEqual([
+			'then(() => …):1',
+			'then(() => …):7:2',
+			'then(() => …):7:3',
+		]);
+	});
+
+	it('works with recordings of older versions', () => {
+		const functions = [
+			createFunction(0, -1, 'toplevel'),
+			createFunction(1, 0, 'arrow'),
+			createFunction(2, 1, 'function'),
+		];
+		const script = createScript({ functions });
+		expect(functions.slice(1).map((fn) => functionName(script, fn))).toEqual(['() => …', '() => … › function () {…}']);
 	});
 });
 

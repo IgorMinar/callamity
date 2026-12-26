@@ -104,6 +104,7 @@ const SCRIPTS = list(
 			record({
 				index: count,
 				name: text,
+				use: optional(text),
 				kind: text,
 				start: count,
 				end: count,

@@ -54,7 +54,10 @@ function placeKey(step: PathStep): string {
 	return step.type === 'async' ? step.cause : step.label;
 }
 
-/** Without the position, because a server can write an inline script a bit differently for each request. */
+/**
+ * Without the position, because a server can write an inline script a bit differently for each request. The names of
+ * some functions end with it, see `functionName()`.
+ */
 function functionKey({ name, location }: FunctionRef): string {
-	return `${name} ${location.url}`;
+	return `${name.replace(/(?::\d+){1,2}$/, '')} ${location.url}`;
 }

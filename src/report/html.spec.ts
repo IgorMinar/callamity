@@ -117,7 +117,7 @@ describe('formatHtml', () => {
 			'Cart#load',
 			'Cart#render',
 			'Cart#total',
-			'Cart#total > arrow fn 1',
+			'Cart#total › reduce((sum, item) => …)',
 			'renderInDocument',
 			'formatPrice',
 		]);

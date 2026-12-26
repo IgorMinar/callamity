@@ -10,10 +10,10 @@ import { parseSourceMap } from '../trace/source-map.ts';
 import type { FunctionRecord, Recording, ScriptRecord } from '../trace/types.ts';
 import {
 	type AuthoredFunction,
-	describeFunction,
 	findAuthoredFunctions,
 	functionAt,
 	functionBetween,
+	nameOf,
 } from './authored-functions.ts';
 
 /**
@@ -162,7 +162,7 @@ export class AuthoredFile {
 
 	/** The name of a function, or a description of where it is when it's anonymous. */
 	nameOf(fn: AuthoredFunction): string {
-		return describeFunction(this.#allFunctions(), fn);
+		return nameOf(this.#allFunctions(), fn, (offset) => this.text.positionAt(offset));
 	}
 
 	#allFunctions(): AuthoredFunction[] {

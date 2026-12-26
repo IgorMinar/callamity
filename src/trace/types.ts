@@ -41,6 +41,8 @@ export interface FunctionRecord {
 	/** Position in ScriptRecord.functions. Index 0 is always the script's top level. */
 	index: number;
 	name: string;
+	/** What the code around a function without a name does with it, such as `filter((name) => …)`. */
+	use?: string;
 	kind: FunctionKind;
 	/** Offsets in the original source, in UTF-16 code units. */
 	start: number;

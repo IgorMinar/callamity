@@ -27,18 +27,18 @@ describe('enrichReport', () => {
 		});
 		expect([...new Set(originals)].sort()).toEqual([
 			'(top level) -> unknown',
-			'function 1 -> onRefresh ../src/main.ts:8:63',
-			'function 2 -> pollStock ../src/main.ts:12:13',
+			'addEventListener(…, function () {…}) -> onRefresh ../src/main.ts:8:63',
 			'i -> formatPrice ../src/cart.ts:41:14',
 			'n -> sendQueue ../src/analytics.ts:8:1',
 			'o -> updateStock ../src/main.ts:16:1',
 			'onReady -> unknown',
 			'r#load -> Cart#load ../src/cart.ts:12:8',
 			'r#render -> Cart#render ../src/cart.ts:22:2',
-			'r#render > function 1 -> renderInShadow ../src/cart.ts:37:1',
-			'r#render > function 2 -> renderInDocument ../src/cart.ts:33:1',
+			'r#render › (function (e, t) {…})():1:397 -> renderInShadow ../src/cart.ts:37:1',
+			'r#render › (function (e, t) {…})():1:475 -> renderInDocument ../src/cart.ts:33:1',
 			'r#total -> Cart#total ../src/cart.ts:18:6',
 			'reportReady -> unknown',
+			'setInterval(function () {…}) -> pollStock ../src/main.ts:12:13',
 			't -> trackView ../src/analytics.ts:3:8',
 		]);
 	});
@@ -77,7 +77,7 @@ describe('enrichReport', () => {
 			'Cart#load',
 			'Cart#render',
 			'Cart#total',
-			'Cart#total > arrow fn 1',
+			'Cart#total › reduce((sum, item) => …)',
 			'formatPrice',
 			'onRefresh',
 			'pollStock',

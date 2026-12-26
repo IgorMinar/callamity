@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { describeFunction, findAuthoredFunctions, functionAt } from './authored-functions.ts';
+import { findAuthoredFunctions, functionAt, nameOf } from './authored-functions.ts';
+import { SourceText } from './source-maps.ts';
 
 /** `kind name` of each function, in the order of the source. */
 function functionsOf(source: string, text: string): string[] {
 	const functions = findAuthoredFunctions(source, text);
 	return functions
 		.toSorted((x, y) => x.position - y.position || y.end - x.end)
-		.map((fn) => `${fn.kind} ${describeFunction(functions, fn)}`);
+		.map((fn) => `${fn.kind} ${nameOf(functions, fn, (offset) => new SourceText(text).positionAt(offset))}`);
 }
 
 describe('findAuthoredFunctions', () => {
@@ -48,10 +49,10 @@ describe('findAuthoredFunctions', () => {
 		const text = 'function load() { get(() => {}); get(() => { later(function () {}); }); }\nrun(() => {});';
 		expect(functionsOf('load.js', text)).toEqual([
 			'function load',
-			'arrow load > arrow fn 1',
-			'arrow load > arrow fn 2',
-			'function load > arrow fn 2 > function 1',
-			'arrow arrow fn 1',
+			'arrow load › get(() => …):1:23',
+			'arrow load › get(() => …):1:38',
+			'function load › get(…) › later(function () {…})',
+			'arrow run(() => …)',
 		]);
 	});
 
@@ -86,7 +87,7 @@ describe('functionAt', () => {
 	const functions = findAuthoredFunctions('load.js', text);
 	const nameAt = (snippet: string, kind?: 'function' | 'method' | 'arrow'): string | undefined => {
 		const fn = functionAt(functions, text.indexOf(snippet), kind);
-		return fn && describeFunction(functions, fn);
+		return fn && nameOf(functions, fn, (offset) => new SourceText(text).positionAt(offset));
 	};
 
 	it.each(['export', 'async function', 'function', 'load', '(url'])('finds a function from its head: %s', (snippet) => {
@@ -99,7 +100,7 @@ describe('functionAt', () => {
 
 	it('prefers the innermost function', () => {
 		expect(nameAt('() => "/"', 'arrow')).toBe('url');
-		expect(nameAt('(x) =>', 'arrow')).toBe('load > arrow fn 1');
+		expect(nameAt('(x) =>', 'arrow')).toBe('load › map((x) => …)');
 	});
 
 	it('finds a function that a compiler turned into another kind', () => {

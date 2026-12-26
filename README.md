@@ -15,7 +15,7 @@ summary: A and B executions start to diverge in `Widget#start`: only A calls `Wi
 #1 missing, start here
   what: In `Widget#start`, only A calls `Widget#finish`
   in: Widget#start (/app.js:28:2)
-  after: Widget#start > arrow fn 1 (/app.js:31:31)
+  after: Widget#start › map((item) => …) (/app.js:31:31)
   a: Widget#finish (/app.js:48:2)
   source in a: /app.js
     30 | 		render(this.element, items);
@@ -114,7 +114,7 @@ The condition can also be the same. Then both versions get to the call, and anot
 A function of the browser has no source code, but the report names it, and says if it belongs to another frame. Each frame has its own functions, so that one doesn't have the changes that a script such as Zone.js made in this frame:
 
 ```
-  reason: both versions get to the call of `button.addEventListener` (/app.js:3:23), but in B, it runs another function: the browser's `addEventListener` of another frame
+  reason: both versions get to the call of `button.addEventListener` (/app.js:3:23), but in B, it runs another function: `[native, other frame] addEventListener`
 ```
 
 The report only has a reason if all recordings agree and nothing is left open. For example, it has none in these cases:
@@ -158,7 +158,7 @@ The exit code tells scripts and AI agents what happened:
 
 The HTML report shows each difference like a diff: below the line of source code is what each version does, and what differs in it is highlighted. The names of functions lead to the source code, and show where that is in a tooltip.
 
-The first finding is the place to start. Findings in your own code come before those in libraries. Then come the ones that are likely not bugs, with the reason under `doubt`, and last the ones that are likely side effects of another one. A finding is about one place. If it starts with "In some calls of" or "At some point in", the other version does the same elsewhere in that function. If a function that behaves differently also has other code in the other version, the report says so. If the application has source maps, the report shows names and positions in your source files.
+The first finding is the place to start. Findings in your own code come before those in libraries. Then come the ones that are likely not bugs, with the reason under `doubt`, and last the ones that are likely side effects of another one. A function without a name is described by what the code does with it, such as `load › then((user) => …)`: the function that `load` gives to `then()`. A finding is about one place. If it starts with "In some calls of" or "At some point in", the other version does the same elsewhere in that function. If a function that behaves differently also has other code in the other version, the report says so. If the application has source maps, the report shows names and positions in your source files.
 
 These make two versions diverge, if they show up in every recording:
 
