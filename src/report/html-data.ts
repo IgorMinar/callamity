@@ -23,6 +23,8 @@ import {
 import { lengthOf } from '../diff/long-paths.ts';
 import { TOOL_VERSION } from '../tool.ts';
 import { formatIssue } from './issue.ts';
+import { unrecordedFunction } from './reason.ts';
+import type { Replay, ReplayExpression, ReplayFrame, ReplayStep, ReplayToken } from './replay.ts';
 import {
 	describeCause,
 	describeCounts,
@@ -31,6 +33,7 @@ import {
 	describeReason,
 	describeRepeat,
 	describeTooLate,
+	describeUnrecorded,
 	describeValues,
 	errorAfter,
 	headline,
@@ -40,6 +43,7 @@ import {
 	isVersion,
 	KIND_LABELS,
 	nextStep,
+	phrase,
 	placeName,
 	type Code,
 	type Phrase,
@@ -162,6 +166,8 @@ export interface FindingData {
 	tooLate?: RichText;
 	doubt?: { label: RichText; reason: RichText };
 	values?: ValueData[];
+	/** What both versions did around the difference. */
+	replay?: ReplayData;
 	/** What the values are, and what is left out. */
 	aboutValues?: string;
 	/** The start of a test for testharness.js. */
@@ -175,6 +181,19 @@ export interface FindingData {
 		lines: { line: number; parts: string[] }[];
 	};
 }
+
+/** The same as in `Replay`, with functions as an index in `ReportData.functions`. */
+export interface ReplayData {
+	rows: { a?: ReplayStepData; b?: ReplayStepData; isDifferent?: true }[];
+	differedBefore?: true;
+	after: { a?: ReplayStepData[]; b?: ReplayStepData[] };
+	frames: ReplayFrame[];
+	functions: { fn: number; lines: Record<number, string>; bindings: ReplayToken[] }[];
+	expressions: ReplayExpression[];
+	values: { text: string; tip?: string; fn?: number; properties?: [name: string, value: string][] }[];
+}
+
+export type ReplayStepData = Omit<ReplayStep, 'calls'> & { calls?: number };
 
 /** An expression with other values in the other version. */
 export interface ValueData {
@@ -246,12 +265,19 @@ export class ReportDataBuilder {
 	readonly #report: DiffReport;
 	readonly #view: ReportView;
 	readonly #editor: EditorOptions | undefined;
+	readonly #replays: ReadonlyMap<Finding, Replay>;
 	readonly #functions: FunctionData[] = [];
 	readonly #functionIndex = new Map<string, number>();
 	readonly #files: { source: PlaceSource; offsets: number[] }[] = [];
 	readonly #fileIndex = new Map<string, number>();
 
-	constructor(report: DiffReport, view: ReportView, editor?: EditorOptions) {
+	constructor(
+		report: DiffReport,
+		view: ReportView,
+		editor?: EditorOptions,
+		replays: ReadonlyMap<Finding, Replay> = new Map(),
+	) {
+		this.#replays = replays;
 		this.#report = report;
 		this.#view = view;
 		this.#editor = editor;
@@ -333,6 +359,7 @@ export class ReportDataBuilder {
 		const values = finding.values?.map((value) => this.#value(value, embed));
 		const reason = describeReason(finding, (fn) => this.#view.place(fn));
 		const tooLate = describeTooLate(finding);
+		const replay = this.#replays.get(finding);
 		const doubt = describeDoubt(finding);
 		const test = this.#view.draftedTest(finding);
 		const excerpt = this.#view.findingExcerpt(finding, { before: 3, after: 6, width: 160 });
@@ -350,7 +377,8 @@ export class ReportDataBuilder {
 						embedded: this.#embed(excerpt.source, range.offset),
 					}
 				: undefined;
-		const next = nextStep(finding, this.#view.nextStepSources(finding));
+		const next =
+			(replay && this.#nextAtBreakingPoint(finding, replay)) ?? nextStep(finding, this.#view.nextStepSources(finding));
 		return {
 			kind,
 			title: this.#text(this.#view.describe(finding), embed),
@@ -381,6 +409,7 @@ export class ReportDataBuilder {
 					}
 				: {}),
 			...(finding.values && values ? { values, aboutValues: describeValues(finding.values) } : {}),
+			...(replay ? { replay: this.#replay(replay) } : {}),
 			...(test ? { test } : {}),
 			...(consequenceOf === undefined && withFiles ? { issue: formatIssue(this.#report, this.#view, finding) } : {}),
 			...(consequenceOf === undefined ? {} : { consequenceOf }),
@@ -399,6 +428,54 @@ export class ReportDataBuilder {
 		};
 	}
 
+	/** What to find out about the values that the report opens with. */
+	#nextAtBreakingPoint({ consequenceOf, reason }: Finding, { rows, expressions, values }: Replay): Phrase | undefined {
+		const { a, b, isDifferent } = rows.at(-1)!;
+		if (consequenceOf !== undefined || reason?.kind === 'callee' || !isDifferent) return undefined;
+		const show = ({ value }: ReplayStep): FunctionRef | Code => {
+			const { text, fn } = values[value!]!;
+			return fn ?? { code: valueText(text).text };
+		};
+		const expression = { code: printable(expressions[a!.expression!]!.text, 120) };
+		return phrase`Find out why ${expression} is ${show(a!)} in ${{ version: 'a' }}, but ${show(b!)} in ${{ version: 'b' }}. That's the breaking point above.`;
+	}
+
+	#replay({ rows, differedBefore, after, frames, functions, expressions, values }: Replay): ReplayData {
+		const step = ({ calls, scheduled, ...rest }: ReplayStep): ReplayStepData => ({
+			...rest,
+			...(calls && { calls: this.#fn(calls) }),
+			...(scheduled !== undefined && { scheduled: printable(describeCause(scheduled)) }),
+		});
+		const constants = (all: ReplayFrame['constants']): ReplayFrame['constants'] =>
+			all.map(({ name, value }) => ({ name: printable(name), value }));
+		return {
+			rows: rows.map(({ a, b, isDifferent }) => ({
+				...(a && { a: step(a) }),
+				...(b && { b: step(b) }),
+				...(isDifferent && { isDifferent }),
+			})),
+			...(differedBefore && { differedBefore }),
+			after: { ...(after.a && { a: after.a.map(step) }), ...(after.b && { b: after.b.map(step) }) },
+			frames: frames.map((frame) => ({ ...frame, constants: constants(frame.constants) })),
+			functions: functions.map(({ ref, lines, bindings }) => ({
+				fn: this.#fn(ref),
+				bindings: bindings.map(printableToken),
+				lines: Object.fromEntries(Object.entries(lines).map(([line, text]) => [line, printableCode(text)])),
+			})),
+			expressions: expressions.map(({ text, assigns, excerpt, token, ...rest }) => ({
+				...rest,
+				...(token && { token: printableToken(token) }),
+				text: printable(text, 120),
+				...(assigns && { assigns: { ...assigns, name: printable(assigns.name) } }),
+				...(excerpt && { excerpt: excerpt.map(printableCode) as [string, string, string] }),
+			})),
+			values: values.map(({ text, fn, properties }) => ({
+				...(fn ? { text, fn: this.#fn(fn) } : valueText(text)),
+				...(properties && { properties: properties.map(([name, value]) => [printable(name), valueText(value).text]) }),
+			})),
+		};
+	}
+
 	#subject({ a, b, in: place }: Finding): string {
 		const subject = a ?? b ?? placeName(place);
 		if (typeof subject === 'string') return printable(subject);
@@ -411,7 +488,7 @@ export class ReportDataBuilder {
 			.map((part) => {
 				if (typeof part === 'string') return printable(part, 1000);
 				if (isVersion(part)) return part;
-				if (isCode(part)) return { code: printable(part.code) };
+				if (isCode(part)) return { code: printable(part.code), ...(part.tip && { tip: printable(part.tip) }) };
 				return isPlace(part) ? { place: formatPlace(part), short: formatShortPlace(part) } : this.#fn(part, options);
 			});
 	}
@@ -527,6 +604,17 @@ export class ReportDataBuilder {
 		});
 		return tree;
 	}
+}
+
+/** A function of the browser has a short form, and the rest in a tooltip. */
+function valueText(value: string): { text: string; tip?: string } {
+	if (!/^function(?: .* of (?:the browser|another script).*)?$/.test(value)) return { text: printable(value) };
+	const { code, tip } = describeUnrecorded(unrecordedFunction(value));
+	return { text: printable(code), ...(tip && { tip: printable(tip) }) };
+}
+
+function printableToken({ text, ...place }: ReplayToken): ReplayToken {
+	return { text: printable(text), ...place };
 }
 
 function mode(

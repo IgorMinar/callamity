@@ -8,6 +8,8 @@ Does your application behave differently with a new framework, after an upgrade,
 npx callamity compare http://localhost:3000 http://localhost:4000
 ```
 
+The first URL is the version that works, and the second one is the version to debug.
+
 ```
 verdict: diverged
 summary: A and B executions start to diverge in `Widget#start`: only A calls `Widget#finish`.
@@ -25,9 +27,9 @@ summary: A and B executions start to diverge in `Widget#start`: only A calls `Wi
   next: Open /app.js:32:8, and find out why B doesn't call `Widget#finish` there.
 ```
 
-With `--html report.html`, you get the same as a page, with the source code around each difference:
+With `--explain --html report.html`, you get a page in which you can step back and forth through the code around a difference, like in a debugger that travels in time:
 
-![A report. Its summary says where the two versions start to diverge. Below, the first difference is shown like a diff in the source code.](https://raw.githubusercontent.com/IgorMinar/callamity/main/docs/report.png)
+![A difference in the report. The code has a mark at the breaking point, with the cause and the effect below it. Then come buttons to step, a timeline that forks at the breaking point, the call stack, and the variables of both versions.](https://raw.githubusercontent.com/IgorMinar/callamity/main/docs/report.png)
 
 It needs no changes to the application. A proxy instruments the JavaScript on its way to the browser, so it also works on production code that is delivered over HTTPS and protected with a Content Security Policy. It works in Chromium, Firefox and WebKit.
 
@@ -140,6 +142,23 @@ In a loop, the report compares the steps, and only shows the ones that differ. N
 
 With a scenario, the user also waits before each step this time, and between moving the mouse to a button and clicking it. A difference that is gone then is a race with the user, and the report says so.
 
+### Step through the code
+
+With `--explain`, the HTML report opens the first differences at the breaking point: the first value or call that made the two versions go different ways. Below it are the cause and the effect. From there, you can go back to see where a value came from, or forward to see what each version did next. Nothing runs again: the steps are from the recording.
+
+![Four steps after the breaking point, on the blue line of the timeline. The code shows the value of each variable next to its line.](https://raw.githubusercontent.com/IgorMinar/callamity/main/docs/report-stepping.png)
+
+- **Back** and **Step** go to the previous or next value, also into other functions. The arrow keys do the same.
+- **Back over** and **Step over** go to another line, without going into the functions that it calls. They stop at the breaking point. With the keyboard, hold Shift.
+- The two buttons with a yellow line go from one value that differs to the next one. At these places, both versions still did the same.
+- The button in the middle leads back to the breaking point, and picks the version to follow from there.
+- Each name in the code has its value in a tooltip. **Show values in the code** writes them next to each line.
+- The call stack leads to the functions that wait, with their variables.
+
+![A tooltip on a variable in the code. It has the value in both versions: null before, and a dialog element after.](https://raw.githubusercontent.com/IgorMinar/callamity/main/docs/report-values.png)
+
+A difference has at most 1,000 steps before the breaking point, and 1,000 of each version after it. The report only knows the functions around the difference, so the code of others, such as the browser's, has no steps. If the steps of the two versions don't fit together, the difference is shown like a diff, without the steps.
+
 The report then contains real values, such as texts and URLs. The recordings with the values are deleted right away.
 
 The exit code tells scripts and AI agents what happened:
@@ -156,7 +175,11 @@ The exit code tells scripts and AI agents what happened:
 
 ## Read the report
 
-The HTML report shows each difference like a diff: below the line of source code is what each version does, and what differs in it is highlighted. The names of functions lead to the source code, and show where that is in a tooltip.
+The summary of the HTML report says where the two versions start to diverge. The first version is blue, and the second one is orange:
+
+![The top of a report, with both versions and their recordings. The summary says that the executions start to diverge in checkOut, because only the version before calls pay.](https://raw.githubusercontent.com/IgorMinar/callamity/main/docs/report-summary.png)
+
+The HTML report shows each difference like a diff, or [lets you step through it](#step-through-the-code): below the line of source code is what each version does, and what differs in it is highlighted. The names of functions lead to the source code, and show where that is in a tooltip.
 
 The first finding is the place to start. Findings in your own code come before those in libraries. Then come the ones that are likely not bugs, with the reason under `doubt`, and last the ones that are likely side effects of another one. A function without a name is described by what the code does with it, such as `load › then((user) => …)`: the function that `load` gives to `then()`. A finding is about one place. If it starts with "In some calls of" or "At some point in", the other version does the same elsewhere in that function. If a function that behaves differently also has other code in the other version, the report says so. If the application has source maps, the report shows names and positions in your source files.
 

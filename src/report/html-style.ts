@@ -8,17 +8,22 @@ export const STYLE = `
 	--panel: light-dark(#f5f6f8, #1e2125);
 	--line: light-dark(#d6dade, #383e45);
 	--link: light-dark(#0b57a8, #8fc4ff);
-	--a: light-dark(#a03c00, #ffb27d);
-	--b: light-dark(#0b57a8, #8fc4ff);
-	--a-line: light-dark(#fdf0e6, #2f2119);
-	--b-line: light-dark(#e8f2fd, #18273a);
-	--a-delta: light-dark(#fbd0ae, #74380f);
-	--b-delta: light-dark(#bcdcfb, #1c4c7d);
+	/* The first version is the original one, and the second one is the version that can have a problem. */
+	--a: light-dark(#0b57a8, #8fc4ff);
+	--b: light-dark(#a03c00, #ffb27d);
+	--a-line: light-dark(#e8f2fd, #18273a);
+	--b-line: light-dark(#fdf0e6, #2f2119);
+	--a-delta: light-dark(#bcdcfb, #1c4c7d);
+	--b-delta: light-dark(#fbd0ae, #74380f);
 	--good: light-dark(#17672f, #7fdc9c);
 	--bad: light-dark(#ab1f16, #ff9f97);
 	--unsure: light-dark(#775000, #f2c766);
 	--marked-line: light-dark(#fff6d1, #35300f);
 	--mark: light-dark(#ffd84d, #ffd84d);
+	--keyword: light-dark(#7d1fb8, #cf9bff);
+	--string: light-dark(#13692f, #8fdc9f);
+	--constant: light-dark(#00676b, #5cd3cd);
+	--function: light-dark(#9c1f78, #f3a3da);
 }
 * {
 	box-sizing: border-box;
@@ -55,10 +60,10 @@ header .sides {
 	height: 5rem;
 }
 .logo .a {
-	fill: var(--a);
+	fill: var(--b);
 }
 .logo .b {
-	fill: var(--b);
+	fill: var(--a);
 }
 h1 {
 	margin: 0 0 0.15rem;
@@ -151,6 +156,12 @@ a.place:hover {
 	background: var(--text);
 	font: 0.8rem/1.5 ui-monospace, Menlo, Consolas, monospace;
 	white-space: pre-wrap;
+}
+.tooltip hr {
+	margin: 0.25rem 0;
+	border: 0;
+	border-top: 1px solid;
+	opacity: 0.6;
 }
 .headline {
 	margin-bottom: 0.6rem;
@@ -390,6 +401,426 @@ table.steps .version {
 }
 
 /* Call stacks and trees */
+.stepper {
+	border: 1px solid var(--line);
+	border-radius: 0.5rem;
+	background: var(--background);
+}
+.stepper .controls {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	padding: 0.7rem 0.8rem 0.3rem;
+}
+.stepper .controls > * {
+	height: 2.6rem;
+}
+.stepper .controls button {
+	font-size: 0.9rem;
+	white-space: nowrap;
+}
+.stepper [aria-disabled='true'] {
+	opacity: 0.45;
+	cursor: default;
+}
+.stepper .timeline {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 0.7rem;
+	padding: 0.3rem 0.8rem 0.5rem 1.3rem;
+}
+.track {
+	position: relative;
+	isolation: isolate;
+	height: 4.6rem;
+	cursor: pointer;
+	touch-action: pan-y;
+	user-select: none;
+}
+.track:has(:focus-visible) {
+	outline: 2px solid var(--link);
+	outline-offset: 3px;
+	border-radius: 0.3rem;
+}
+.track svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+:is(.track, .picks) path {
+	fill: none;
+	stroke: var(--muted);
+	stroke-width: 4;
+	stroke-linecap: round;
+	vector-effect: non-scaling-stroke;
+}
+/* Easier to hit than what is visible. The visible part of another one close by is above it. */
+.track .earlier {
+	position: absolute;
+	top: calc(50% - 0.475rem);
+	margin-left: -4px;
+	padding: 0 3px;
+}
+.pipe {
+	display: inline-block;
+	width: 2px;
+	height: 0.95rem;
+	background: var(--mark);
+	vertical-align: -0.15rem;
+}
+.track .pipe {
+	position: relative;
+	z-index: 1;
+	display: block;
+}
+:is(.track, .picks) .branch {
+	stroke-width: 3;
+	opacity: 0.4;
+}
+:is(.track, .picks) .branch.a {
+	stroke: var(--a);
+}
+:is(.track, .picks) .branch.b {
+	stroke: var(--b);
+}
+:is(.track, .picks) .followed {
+	stroke-width: 5;
+	opacity: 1;
+}
+.track input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	opacity: 0;
+	pointer-events: none;
+}
+.stepper .dot {
+	display: inline-block;
+	flex: none;
+	width: 0.8rem;
+	height: 0.8rem;
+	border: 2px solid var(--unsure);
+	border-radius: 50%;
+	background: var(--mark);
+	vertical-align: -0.05rem;
+}
+.track .dot,
+.thumb,
+.fork-label {
+	position: absolute;
+	z-index: 2;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	pointer-events: none;
+}
+.track .dot {
+	pointer-events: auto;
+	width: 1.1rem;
+	height: 1.1rem;
+}
+.thumb {
+	width: 1.6rem;
+	height: 1.6rem;
+	border: 3px solid var(--text);
+	border-radius: 50%;
+}
+.fork-label {
+	top: 0.6rem;
+	margin-left: -3.6rem;
+	font-size: 0.85rem;
+	font-weight: 600;
+	white-space: nowrap;
+}
+.ends {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: space-between;
+	padding: 0.35rem 0;
+	font-size: 0.9rem;
+}
+.ends .version {
+	cursor: pointer;
+}
+/* One control: the left half goes to the breaking point, and the right half picks the version to follow from there. */
+.fork {
+	display: flex;
+	border: 1px solid var(--muted);
+	border-radius: 0.4rem;
+}
+.stepper .controls .fork button {
+	border-color: transparent;
+}
+.stepper .controls .fork > button {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding-right: 0;
+}
+/* The fork comes out of the dot, so that one is always there. */
+.stepper .controls .fork > [aria-disabled='true'] {
+	opacity: 1;
+}
+.picks {
+	display: flex;
+	/* The glow ends at the edge of the control. */
+	overflow: hidden;
+	border-radius: 0 0.35rem 0.35rem 0;
+}
+.picks > svg {
+	width: 1.6rem;
+	height: 100%;
+}
+.picks > div {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+.stepper .controls .picks button {
+	position: relative;
+	min-height: 0;
+	height: 1.2rem;
+	padding: 0 0.9rem 0 0.2rem;
+	border: 0;
+	background: none;
+	font-size: 0.8rem;
+	line-height: 1;
+	text-align: left;
+}
+/* Inside, because the control cuts off what is around it. */
+.picks :focus-visible {
+	outline-offset: -2px;
+}
+/* An outline around the letters keeps them readable in front of the glow, which has the same color. */
+.picks .version {
+	position: relative;
+	background: none;
+	/* Several times, because a single one is too faint. */
+	text-shadow:
+		0 0 1px var(--background),
+		0 0 1px var(--background),
+		0 0 2px var(--background),
+		0 0 2px var(--background),
+		0 0 2px var(--background),
+		0 0 3px var(--background),
+		0 0 3px var(--background),
+		0 0 3px var(--background),
+		0 0 3px var(--background),
+		0 0 4px var(--background),
+		0 0 4px var(--background),
+		0 0 4px var(--background);
+}
+/* The line of the version that the steps follow goes on behind its label, and fades. */
+.picks [aria-pressed='true']::before {
+	position: absolute;
+	inset: 0.1rem 0 0.1rem -0.2rem;
+	background: linear-gradient(to right, var(--b), color-mix(in srgb, var(--b) 35%, transparent));
+	filter: blur(3px);
+	content: '';
+}
+.picks .a[aria-pressed='true']::before {
+	background: linear-gradient(to right, var(--a), color-mix(in srgb, var(--a) 35%, transparent));
+}
+.stepper .only {
+	margin: 0;
+	padding: 0 0.8rem 0.6rem;
+	font-size: 0.9rem;
+}
+.note {
+	padding: 0.35rem 0.8rem 0.45rem 3.5rem;
+	font-size: 0.95rem;
+}
+.note .role {
+	margin-right: 0.6rem;
+}
+.source .note .changes {
+	margin: 0.25rem 0 0;
+	border-radius: 0.4rem;
+	overflow: hidden;
+}
+.note .change {
+	grid-template-columns: 2rem minmax(0, 1fr);
+}
+.note.effect {
+	font-size: 0.85rem;
+}
+.note.effect .change {
+	font-size: 0.8rem;
+	background: none;
+}
+.note.effect .delta {
+	padding: 0;
+	color: var(--a);
+	background: none;
+}
+.note.effect .delta.b {
+	color: var(--b);
+}
+@media (max-width: 44rem) {
+	.note {
+		padding-left: 0.8rem;
+	}
+}
+.stepper .code {
+	border-bottom: 1px solid var(--line);
+}
+/* Always two lines, so that the code below it stays where it is. */
+.stepper .code .function {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 0 1rem;
+	margin: 0;
+	padding: 0.4rem 0.8rem;
+}
+.function .name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.function .name:first-child {
+	grid-column: 1 / -1;
+}
+.stepper .code .source {
+	/* The buttons below it stay where they are after a click. */
+	height: 28.6rem;
+	overflow-y: auto;
+}
+.known {
+	border-bottom: 1px dotted var(--muted);
+	cursor: help;
+}
+.known:hover {
+	background: var(--line);
+}
+mark .known {
+	border-color: currentColor;
+}
+mark .known:hover {
+	background: none;
+}
+.known.different {
+	border-bottom: 2px solid var(--bad);
+}
+.inline-values > span {
+	margin-left: 0.8rem;
+	padding: 0 0.35rem;
+	border-radius: 0.25rem;
+	color: var(--muted);
+	background: var(--background);
+	font-size: 0.92em;
+}
+.tip {
+	border-bottom: 1px dotted var(--muted);
+	cursor: help;
+}
+.stepper .panes {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	border-top: 1px solid var(--line);
+}
+.stepper h6 {
+	margin: 0;
+	padding: 0.6rem 0.8rem 0.3rem;
+	font-size: 0.9rem;
+}
+.stepper .frames {
+	border-right: 1px solid var(--line);
+}
+.stepper ol {
+	max-height: 26rem;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+.stepper ol .muted {
+	padding: 0.1rem 0.8rem;
+	font-size: 0.85rem;
+}
+.stepper ol button {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.8rem;
+	width: 100%;
+	min-height: 0;
+	padding: 0.25rem 0.8rem;
+	border: 0;
+	border-radius: 0;
+	text-align: left;
+}
+.stepper ol button:hover {
+	background: var(--panel);
+}
+.stepper ol [aria-current] {
+	background: var(--marked-line);
+}
+.stepper .file-name {
+	flex: none;
+	color: var(--muted);
+	font-size: 0.85rem;
+}
+.stepper .variables {
+	max-height: 34rem;
+	padding: 0 0.8rem 0.8rem;
+	overflow-y: auto;
+}
+.stepper table {
+	width: 100%;
+	border-collapse: collapse;
+	table-layout: fixed;
+}
+.stepper :is(th, td) {
+	padding: 0.2rem 0.4rem;
+	text-align: left;
+	vertical-align: top;
+	font-weight: 400;
+}
+.stepper thead th {
+	padding-top: 0.6rem;
+	color: var(--muted);
+	font-size: 0.85rem;
+}
+.stepper .versions th {
+	text-align: center;
+}
+.stepper tr.different .a {
+	background: var(--a-line);
+}
+.stepper tr.different .b {
+	background: var(--b-line);
+}
+/* Between the columns of the versions, because it's the value in both. */
+.stepper .same {
+	text-align: center;
+}
+.stepper .same .object {
+	display: inline-block;
+	text-align: left;
+}
+.object summary {
+	cursor: pointer;
+}
+.object dl {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 0 0.8rem;
+	margin: 0.2rem 0 0.4rem 1rem;
+}
+.object dd {
+	margin: 0;
+}
+@media (max-width: 44rem) {
+	.stepper .panes {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.stepper .frames {
+		border-right: 0;
+		border-bottom: 1px solid var(--line);
+	}
+}
+
 .stack {
 	margin: 0.4rem 0;
 	padding: 0;
@@ -554,6 +985,26 @@ pre.test {
 	font-size: 0.85rem;
 	line-height: 1.6;
 	white-space: pre-wrap;
+}
+/* None of these is close to a color with a meaning: the versions, the marks and the differences. */
+.source .comment {
+	color: var(--muted);
+}
+.source .keyword {
+	color: var(--keyword);
+}
+
+.source .comment {
+	font-style: italic;
+}
+.source .constant {
+	color: var(--constant);
+}
+.source .called {
+	color: var(--function);
+}
+.source .string {
+	color: var(--string);
 }
 .source .marked {
 	border-color: var(--unsure);

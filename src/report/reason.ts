@@ -364,7 +364,7 @@ function keyOf({ node }: Test): string {
 }
 
 /** Reads the words for a function that isn't recorded. */
-function unrecordedFunction(value = ''): UnrecordedFunction {
+export function unrecordedFunction(value = ''): UnrecordedFunction {
 	const { groups } = UNRECORDED.exec(value) ?? {};
 	if (!groups) return { from: 'unknown', name: '' };
 	const { name = '', browser, frame } = groups;

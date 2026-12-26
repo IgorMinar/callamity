@@ -4,12 +4,15 @@ import {
 	apply,
 	asFunction,
 	charCodeAt,
+	construct,
+	defineProperty,
 	getOwnPropertyDescriptor,
 	getProperty,
 	getPrototypeOf,
 	hasOwn,
 	includes,
 	indexOf,
+	ownKeys,
 	isCallable,
 	isArray,
 	mapGet,
@@ -22,15 +25,18 @@ import {
 	weakMapGet,
 	weakMapSet,
 	type Callable,
+	type Constructor,
 } from './intrinsics.ts';
 import { DEPTH, LENGTH } from './event-log.ts';
-import { getterOf, originalOf } from './patching.ts';
+import { getterOf, originalOf, replaceMethod, type Originals } from './patching.ts';
 
 /** An expression with more different values is a counter or something similar. */
 const MAX_VALUES = 20;
 /** How many steps of loops to report for an expression, in all of its calls together. */
 const MAX_STEPS = 100;
 const MAX_LENGTH = 80;
+/** How many properties of an object to describe. */
+const MAX_PROPERTIES = 12;
 /** How many values of an expression get into the event log. React has functions that run a million times. */
 const MAX_EVENTS = 5000;
 
@@ -95,6 +101,7 @@ export function createProbes(agent: Agent, realm: Realm): Probes {
 	const describe = createDescription(agent, realm.global);
 	const functionIdOf = createFunctionIds(realm.global);
 	const describeUnrecorded = createUnrecordedDescription(agent, realm.global);
+	const describeProperties = createPropertyDescription(agent, realm.global, describe);
 	const expressions = new Map<number, Expression>();
 	/** For each depth of the stack, the last step of each expression in the call that runs there. */
 	const calls: (Map<number, Step> | undefined)[] = [];
@@ -139,18 +146,26 @@ export function createProbes(agent: Agent, realm: Realm): Probes {
 	}
 
 	/** @param text The value in words. Undefined if there are too many different ones. */
-	function writeEvent(expression: Expression, probe: number, value: unknown, text: string | undefined): void {
+	function writeEvent(
+		expression: Expression,
+		probe: number,
+		value: unknown,
+		text: string | undefined,
+		properties: string = '',
+	): void {
 		if (expression.eventCount === MAX_EVENTS) return;
 		if (++expression.eventCount === MAX_EVENTS) return connection.sendMessage({ type: 'cut', probe });
 		const functionId = isCallable(value) ? functionIdOf(value) : 0;
 		const words = (isCallable(value) && functionId === 0 && describeUnrecorded(value)) || text;
 		const textId = words === undefined ? 0 : log.stringId(words);
+		const propertiesId = properties === '' ? 0 : log.stringId(properties);
 		const position = log.reserve();
 		events[position] = Op.Seen;
 		events[position + 1] = probe;
 		events[position + 2] = textId;
 		events[position + 3] = functionId;
-		cells[LENGTH] = position + 4;
+		events[position + 4] = propertiesId;
+		cells[LENGTH] = position + 5;
 	}
 
 	function look(probe: number, value: unknown): unknown {
@@ -172,14 +187,13 @@ export function createProbes(agent: Agent, realm: Realm): Probes {
 				const isCallbackId = lastCallback.count !== callbackCount && value === lastCallback.id;
 				callbackCount = lastCallback.count;
 				const expression = expressionOf(probe);
+				const hasAllValues = expression.values.size === MAX_VALUES;
 				// Some expressions run a million times.
-				if (expression.values.size === MAX_VALUES) {
-					writeEvent(expression, probe, value, undefined);
-					return value;
-				}
+				if (hasAllValues && expression.eventCount >= MAX_EVENTS) return value;
 				const text = isCallbackId ? 'number of a callback' : log.quietly(() => describe(value));
-				report(expression, probe, text);
-				writeEvent(expression, probe, value, text);
+				if (!hasAllValues) report(expression, probe, text);
+				const isObject = typeof value === 'object' && value !== null;
+				writeEvent(expression, probe, value, text, isObject ? log.quietly(() => describeProperties(value)) : '');
 			} catch {
 				// The stack can be full.
 			}
@@ -352,7 +366,7 @@ function createDescription({ dom }: Agent, global: RealmGlobal): (value: unknown
 
 	/** Remembers the result, because the text of a large class takes long to get. */
 	function classOf(object: object): ObjectClass {
-		const prototype = getPrototypeOf(object);
+		const prototype = targetOf(getPrototypeOf(object));
 		if (!prototype) return PLAIN;
 		let result = weakMapGet(classes, prototype);
 		if (!result) weakMapSet(classes, prototype, (result = readClass(prototype)));
@@ -395,8 +409,11 @@ function createDescription({ dom }: Agent, global: RealmGlobal): (value: unknown
 
 	function describeObject(object: object): string {
 		if (object === global) return dom ? 'window' : 'self';
-		if (isArray(object)) return `Array(${toText(getOwnPropertyDescriptor(object, 'length')?.value)})`;
-		const { name, isBuiltIn } = classOf(object);
+		const target = targetOf(object);
+		if (isArray(target)) return `Array(${toText(getOwnPropertyDescriptor(target, 'length')?.value)})`;
+		const { name, isBuiltIn } = classOf(target);
+		// It isn't the same as its target, for example if that's the document.
+		if (target !== object) return name;
 		// The getters below would throw, which is slow, and frameworks have many of these objects.
 		if (!isBuiltIn) return name;
 		const nodeType = dom && attempt(() => dom.nodeType(object));
@@ -429,6 +446,88 @@ function createDescription({ dom }: Agent, global: RealmGlobal): (value: unknown
 				return cut(toText(value));
 		}
 	};
+}
+
+/** The proxies that the application created. All realms of a page share it, because they use each other's objects. */
+const proxies = new WeakMap<object, object>();
+
+/** What is behind the proxies. A question to a proxy would run code of the application. */
+function targetOf<T extends object | null>(object: T): T | object {
+	let target: T | object = object;
+	while (target) {
+		const next: object | undefined = weakMapGet(proxies, target);
+		if (!next) break;
+		target = next;
+	}
+	return target;
+}
+
+/**
+ * Creates a function that lists the properties of an object, without calling a getter. Proxies are left out, because the
+ * application would notice.
+ */
+function createPropertyDescription(
+	{ originals, config }: Agent,
+	global: RealmGlobal,
+	describe: (value: unknown) => string,
+): (object: object) => string {
+	if (config.focus?.length) watchProxies(originals, global);
+
+	return (object) => {
+		if (weakMapGet(proxies, object)) return '';
+		if (!isArray(object)) {
+			const prototype = getPrototypeOf(object);
+			// The properties of the browser's own objects are getters.
+			if (prototype && (weakMapGet(proxies, prototype) || !isOwnClass(describe(object)))) return '';
+		}
+		const names = isArray(object) ? indexesOf(object) : ownKeys(object);
+		let text = '';
+		let count = 0;
+		for (let i = 0; i < names.length && count < MAX_PROPERTIES; i++) {
+			const name = names[i]!;
+			if (typeof name === 'symbol') continue;
+			const property = getOwnPropertyDescriptor(object, name);
+			if (!property?.enumerable) continue;
+			const value = hasOwn(property, 'value') ? describe(property.value) : '(getter)';
+			text += `${count++ ? '\n' : ''}${toJson(name)}:${value}`;
+		}
+		return text;
+	};
+}
+
+function isOwnClass(text: string): boolean {
+	return text === '{}' || slice(text, -3) === ' {}';
+}
+
+function indexesOf(array: object): string[] {
+	const { value: length } = getOwnPropertyDescriptor(array, 'length')!;
+	const names: string[] = [];
+	for (let i = 0; i < length && i < MAX_PROPERTIES; i++) names[i] = toText(i);
+	return names;
+}
+
+/** Nothing in the browser says whether an object is a proxy, so this remembers them. */
+function watchProxies(originals: Originals, global: RealmGlobal): void {
+	const descriptor = getOwnPropertyDescriptor(global, 'Proxy');
+	const native = descriptor?.value as (Constructor & Callable) | undefined;
+	if (!native) return;
+	const replacement: Constructor & Callable = new NativeProxy(native, {
+		__proto__: null,
+		construct(target: Constructor, args: unknown[], newTarget: Constructor) {
+			const proxy = construct(target, args, newTarget === replacement ? target : newTarget);
+			weakMapSet(proxies, proxy, args[0] as object);
+			return proxy;
+		},
+	} as ProxyHandler<Constructor & Callable>);
+	weakMapSet(originals, replacement, native);
+	defineProperty(global, 'Proxy', { ...descriptor, value: replacement });
+	replaceMethod(originals, native, 'revocable', (revocable) => ({
+		revocable(this: unknown, target: unknown, handler: unknown) {
+			const result = apply(revocable, native, [target, handler]);
+			weakMapSet(proxies, result.proxy, target as object);
+			return result;
+		},
+	}));
 }
 
 /** The name as a value, because a class can have a static getter for it. */

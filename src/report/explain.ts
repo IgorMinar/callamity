@@ -13,17 +13,23 @@ import type { ObservedCall } from '../record/observed-calls.ts';
 import type { Observations } from '../record/record.ts';
 import type { Observation } from '../record/recorder.ts';
 import type { Recording, ScriptKind } from '../trace/types.ts';
+import { AuthoredExpressions, type SyntaxNode } from './authored-expressions.ts';
 import { findReason, type Target } from './reason.ts';
 import { leadsTo } from './value-flow.ts';
 import { RecordedSources } from './source-maps.ts';
 import { draftTest, type ObservedExpression } from './test-draft.ts';
 
-/** The first differences usually have the same cause as the later ones. */
-const MAX_FINDINGS = 3;
+/**
+ * The first differences usually have the same cause as the later ones. It's one more than the first three, because one
+ * of them can turn out to be a race, which then comes later in the report.
+ */
+const MAX_FINDINGS = 4;
 /** For how many findings to look for the reason of a call. That only needs the function that makes it. */
 const MAX_REASONS = 10;
 /** How many functions to look at on the way from a difference to the script or event that led to it. */
 const MAX_CALLERS = 5;
+/** The same for the replay of a finding. */
+const MAX_FRAMES = 40;
 const MAX_DIFFERENCES = 8;
 const MAX_VALUES = 5;
 const MAX_STEPS = 8;
@@ -44,6 +50,8 @@ interface FocusedFunction {
 export type Focus = {
 	finding: Finding;
 	functions: FocusedFunction[];
+	/** More functions on the way to the difference. The report only shows them in the replay. */
+	stack?: FocusedFunction[];
 	/** The report doesn't show the values of this one. */
 	isOnlyForReason?: boolean;
 }[];
@@ -70,7 +78,15 @@ export function focusOf(report: DiffReport, a: readonly Recording[], b: readonly
 			const innermost = callers[0] && sources.record(callers[0])?.textHash;
 			const callees =
 				innermost === undefined ? [] : [a[0], b[0]].flatMap((run) => (run ? calleesOf(innermost, run) : []));
-			return { finding, functions: [...functions, ...callees.flatMap(focusOn).slice(0, MAX_CALLEES)] };
+			const all = [...functions, ...callees.flatMap(focusOn).slice(0, MAX_CALLEES)];
+			return {
+				finding,
+				functions: all,
+				stack: callers
+					.slice(MAX_CALLERS + 1)
+					.flatMap(focusOn)
+					.slice(0, MAX_FRAMES),
+			};
 		})
 		.concat(
 			others.map((finding) => ({
@@ -179,6 +195,7 @@ function addValues(
 	const a = normalize(observations.a, report.a.url);
 	const b = normalize(observations.b, report.b.url);
 	const ownFunctions = namesOfFunctions(recordings);
+	const authored = authoredExpressions(sources);
 	for (const { finding, functions, isOnlyForReason } of focus) {
 		if (isOnlyForReason) continue;
 		const differences = functions
@@ -230,7 +247,8 @@ function addValues(
 						? draftTest({ ...expression, text }, { inputs, source: source.content, functionStart: start })
 						: undefined;
 					if (test !== undefined) difference.test = test;
-					return [{ difference, isVariable, isLibrary, order: expression.order }];
+					const offsets = [start + expression.start, start + expression.end] as const;
+					return [{ difference, isVariable, isLibrary, order: expression.order, offsets }];
 				});
 			})
 			.sort(
@@ -252,8 +270,11 @@ function addValues(
 				shown.add(key).add(values);
 				return true;
 			})
-			.map(({ difference }) => difference)
-			.slice(0, MAX_DIFFERENCES);
+			.slice(0, MAX_DIFFERENCES)
+			.map(({ difference, offsets }) => {
+				const text = authored.textOf(difference.location, ...offsets);
+				return text === undefined ? difference : { ...difference, expression: text };
+			});
 		if (values.length > 0) finding.values = values;
 	}
 }
@@ -271,6 +292,7 @@ function addReasons(
 		b: createNormalizer(report.b.url, toOriginalValue),
 	};
 	const programs = new Map<string, Node>();
+	const authored = authoredExpressions(sources);
 	for (const finding of findingsWithReason(report)) {
 		if (finding.in.type !== 'call') continue;
 		const { script: hash } = finding.in.fn.location;
@@ -298,7 +320,7 @@ function addReasons(
 			const { original: _, ...location } = { ...finding.in.fn.location, ...source.positionAt(start) };
 			const original = sources.originalPosition(location);
 			const what = {
-				expression: source.content.slice(start, end),
+				expression: authored.textOf(finding.in.fn.location, start, end) ?? source.content.slice(start, end),
 				location: { ...location, ...(original && { original }) },
 			};
 			if (found.kind === 'callee') {
@@ -325,7 +347,7 @@ function addReasons(
 }
 
 /** The text hashes of the functions that lead to a finding, innermost first, up to the last callback. */
-function callersOf({ path }: Finding, sources: RecordedSources): string[] {
+export function callersOf({ path }: Finding, sources: RecordedSources): string[] {
 	const callers: string[] = [];
 	// If the function schedules a callback, that's the first step.
 	const start = path.findIndex(({ type }) => type === 'call') + 1;
@@ -338,14 +360,14 @@ function callersOf({ path }: Finding, sources: RecordedSources): string[] {
 }
 
 /** Whether these functions are on the stack in this order. Others can be between them, because the comparison hides some. */
-function isCalledThrough(callers: readonly string[], stack: readonly string[]): boolean {
+export function isCalledThrough(callers: readonly string[], stack: readonly string[]): boolean {
 	let index = 0;
 	for (const fn of stack) if (fn === callers[index]) index++;
 	return index === callers.length;
 }
 
 /** What only this version does in the finding. */
-function targetOf(finding: Finding, side: 'a' | 'b', sources: RecordedSources): Target | undefined {
+export function targetOf(finding: Finding, side: 'a' | 'b', sources: RecordedSources): Target | undefined {
 	const { kind, path } = finding;
 	if ((kind === 'missing' && side === 'b') || (kind === 'extra' && side === 'a')) return undefined;
 	const [first] = path;
@@ -355,7 +377,14 @@ function targetOf(finding: Finding, side: 'a' | 'b', sources: RecordedSources): 
 	return record && { textHash: record.textHash };
 }
 
-function parse(source: string, kind: ScriptKind): Node | undefined {
+function authoredExpressions(sources: RecordedSources): AuthoredExpressions {
+	return new AuthoredExpressions(sources, (hash) => {
+		const [script, source] = [sources.script(hash), sources.served(hash)];
+		return script && source && (parse(source.content, script.kind) as SyntaxNode | undefined);
+	});
+}
+
+export function parse(source: string, kind: ScriptKind): Node | undefined {
 	try {
 		return parseWithMeriyah(source, kind);
 	} catch {
@@ -365,7 +394,7 @@ function parse(source: string, kind: ScriptKind): Node | undefined {
 }
 
 /** Removes what differs between the versions although it means the same. */
-function createNormalizer(url: string, toOriginalValue: (value: string) => string): (value: string) => string {
+export function createNormalizer(url: string, toOriginalValue: (value: string) => string): (value: string) => string {
 	const withoutAddress = withoutOrigin(url);
 	const known = new Map<string, string>();
 	return (value) => {

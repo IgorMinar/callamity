@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { DiffReport } from '../diff/types.ts';
+import type { DiffReport, Finding } from '../diff/types.ts';
 import { TOOL_TITLE } from '../tool.ts';
 import type { Recording } from '../trace/types.ts';
 import { renderReport } from './html-client.ts';
 import { type EditorOptions, ReportDataBuilder, type TreeLine } from './html-data.ts';
 import { STYLE } from './html-style.ts';
 import { INLINE_LOGO, LOGO } from './logo.ts';
+import type { Replay } from './replay.ts';
 import { ReportView } from './report-view.ts';
 
 export type { EditorOptions, TreeLine } from './html-data.ts';
@@ -20,6 +21,8 @@ export interface HtmlReportOptions {
 	 * report keeps the part around the first line with `differs`.
 	 */
 	trees?: { a: Iterable<TreeLine>; b: Iterable<TreeLine> };
+	/** What to step through in the findings. */
+	replays?: ReadonlyMap<Finding, Replay>;
 	/** Adds links that open the application's source files in an editor. */
 	editor?: EditorOptions;
 }
@@ -37,7 +40,7 @@ export interface HtmlReportOptions {
  */
 export function formatHtml(report: DiffReport, options: HtmlReportOptions = {}): string {
 	const view = new ReportView(report, options.recordings ?? []);
-	const data = new ReportDataBuilder(report, view, options.editor).build(options.trees, options.title);
+	const data = new ReportDataBuilder(report, view, options.editor, options.replays).build(options.trees, options.title);
 	// The parser changes line breaks to `\n` before the browser checks the hashes of the policy.
 	const style = STYLE.replaceAll('\r\n', '\n');
 	const script = `(${renderReport.toString()})(JSON.parse(document.getElementById('data').textContent));`.replaceAll(

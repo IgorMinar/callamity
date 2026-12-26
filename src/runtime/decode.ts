@@ -12,6 +12,8 @@ export interface SeenEvent {
 	value?: string;
 	/** Id of the recorded function that the value is. */
 	fn?: number;
+	/** The properties of an object, one per line: the name as JSON, a colon, and the value in words. */
+	properties?: string;
 }
 
 /**
@@ -103,7 +105,14 @@ export class TraceDecoder {
 			case Op.Seen: {
 				const fn = integers[position + 2]!;
 				const value = second === 0 ? {} : { value: this.#string(second) };
-				return { type: 'seen', probe: first, ...value, ...(fn !== 0 && { fn }) };
+				const properties = integers[position + 3]!;
+				return {
+					type: 'seen',
+					probe: first,
+					...value,
+					...(fn !== 0 && { fn }),
+					...(properties !== 0 && { properties: this.#string(properties) }),
+				};
 			}
 			case Op.TurnEnd:
 				return { type: 'turn-end' };

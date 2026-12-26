@@ -22,6 +22,7 @@ export const min: typeof Math.min = Math.min;
 export const imul: typeof Math.imul = Math.imul;
 export const toJson: (value: string | number | boolean) => string = JSON.stringify;
 export const parseJson: typeof JSON.parse = JSON.parse;
+export const ownKeys: (object: object) => (string | symbol)[] = Reflect.ownKeys;
 export const toText: StringConstructor = String;
 export const toObject: (value: unknown) => object = Object;
 export const encodeUri: typeof encodeURIComponent = encodeURIComponent;

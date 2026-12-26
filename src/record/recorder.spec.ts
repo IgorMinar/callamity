@@ -162,10 +162,10 @@ describe('Recorder', () => {
 		const url = 'https://app.test/app.js';
 		const { baseId } = await recorder.instrumenter.instrument({ source, url, kind: 'script' });
 		const agent = connectAgent('https://app.test/');
-		agent.say({ type: 'strings', first: 1, values: ['"proxy.test"', 'timeout', 'function'] });
+		agent.say({ type: 'strings', first: 1, values: ['"proxy.test"', 'timeout', 'function', '"url":"proxy.test"'] });
 		const [x, callee, call] = [baseId, baseId + 1, baseId + 2];
-		agent.sendEvents(Op.Enter, baseId, Op.Enter, baseId + 1, Op.Seen, x, 1, 0, Op.Seen, callee, 3, baseId + 2);
-		agent.sendEvents(Op.Enter, baseId + 2, Op.Register, 1, 2, Op.Exit, Op.Register, 2, 2, Op.Seen, call, 0, 0);
+		agent.sendEvents(Op.Enter, baseId, Op.Enter, baseId + 1, Op.Seen, x, 1, 0, 4, Op.Seen, callee, 3, baseId + 2, 0);
+		agent.sendEvents(Op.Enter, baseId + 2, Op.Register, 1, 2, Op.Exit, Op.Register, 2, 2, Op.Seen, call, 0, 0, 0);
 		agent.sendEvents(Op.Exit);
 		// An async function calls it after an `await`.
 		agent.sendEvents(Op.EnterAsync, baseId + 2, 1, Op.Suspend, 1, Op.Exit);
@@ -176,19 +176,22 @@ describe('Recorder', () => {
 		const [top] = functions;
 		const observedG = { ref: { name: 'g', location }, textHash: g!.textHash };
 		const at = (text: string) => ({ start: source.indexOf(text), end: source.indexOf(text) + text.length });
+		const [start, end] = [source.indexOf('(x) g') + 1, source.indexOf('(x) g') + 2];
 		expect(recorder.calls).toEqual([
 			{
 				fn: f!.textHash,
+				agent: 0,
+				at: 1,
 				callers: [top!.textHash],
 				steps: [
-					{ type: 'seen', start: source.indexOf('(x) g') + 1, end: source.indexOf('(x) g') + 2, value: '"app.test"' },
-					{ type: 'seen', ...at('g()'), end: source.indexOf('g()') + 1, value: 'function', fn: observedG },
-					{ type: 'ran', fn: observedG },
-					{ type: 'scheduled', kind: 'timeout' },
-					{ type: 'seen', ...at('g()') },
+					{ type: 'seen', at: 2, start, end, value: '"app.test"', properties: '"url":"app.test"' },
+					{ type: 'seen', at: 3, ...at('g()'), end: source.indexOf('g()') + 1, value: 'function', fn: observedG },
+					{ type: 'ran', at: 4, fn: observedG },
+					{ type: 'scheduled', at: 5, kind: 'timeout' },
+					{ type: 'seen', at: 6, ...at('g()') },
 				],
 			},
-			{ fn: f!.textHash, callers: [g!.textHash, top!.textHash], steps: [] },
+			{ fn: f!.textHash, agent: 0, at: 7, callers: [g!.textHash, top!.textHash], steps: [] },
 		]);
 		// The recording has no values.
 		expect(eventsOf(recording).some(({ type }) => (type as string) === 'seen')).toBe(false);

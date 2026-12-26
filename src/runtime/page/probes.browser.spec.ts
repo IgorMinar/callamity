@@ -14,7 +14,10 @@ function hashOf(source: string): string {
 describeInBrowsers('values', (open) => {
 	const LOOK = 'function look(value) { return value; }';
 
-	async function describeValues(values: string, body = ''): Promise<{ seen: string[]; problems: string[] }> {
+	async function describeValues(
+		values: string,
+		body = '',
+	): Promise<{ seen: string[]; properties: (string | undefined)[]; problems: string[] }> {
 		// Code from `eval()` is instrumented in the page.
 		const script = `
 			(0, eval)(${JSON.stringify(LOOK)});
@@ -25,7 +28,9 @@ describeInBrowsers('values', (open) => {
 			document.documentElement.dataset.done = '';`;
 		const { finish, problems } = await open({ files: pageWith(script, body), config: { focus: [hashOf(LOOK)] } });
 		const agent = await finish();
-		return { seen: agent.all('seen').map(({ value }) => value), problems };
+		const seen = agent.all('seen').map(({ value }) => value);
+		const properties = agent.events.flatMap((event) => (event.type === 'seen' ? [event.properties] : []));
+		return { seen, properties, problems };
 	}
 
 	it('describes values without calling the application', async () => {
@@ -54,6 +59,37 @@ describeInBrowsers('values', (open) => {
 			'function add',
 			'TypeError',
 		]);
+	});
+
+	it('lists the properties of objects without calling a getter or a proxy', async () => {
+		const { seen, properties, problems } = await describeValues(
+			`(() => {
+				const trap = () => { calls++; };
+				const traps = { get: trap, ownKeys: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap };
+				return [
+					{ id: 1, 'a b': 'x', get late() { calls++; }, [Symbol('s')]: 1 },
+					[1, , 'x'],
+					new (class Cart { items = [1]; })(),
+					Object.fromEntries(Array.from({ length: 20 }, (_, index) => ['p' + index, index])),
+					new Proxy({}, traps), Proxy.revocable({}, traps).proxy, Object.create(new Proxy({}, traps)),
+					new Proxy([1], traps), new Proxy(new (class Item {})(), traps), new Proxy(document, traps),
+					document, new Map(),
+				];
+			})()`,
+		);
+		expect(problems).toEqual([]);
+		expect(properties.slice(0, 3)).toEqual([
+			'"id":1\n"a b":"x"\n"late":(getter)',
+			'"0":1\n"2":"x"',
+			'"items":Array(1)',
+		]);
+		expect(properties[3]!.split('\n')).toHaveLength(12);
+		// The class of what is behind a proxy.
+		expect(seen).toContain('Item {}');
+		expect(seen).toContain('Array(1)');
+		expect(seen).toContain('HTMLDocument');
+		// Nothing for proxies, and for objects of the browser.
+		expect(properties.slice(4).filter((text) => text !== undefined)).toEqual([]);
 	});
 
 	it('describes what belongs to the document', async () => {
@@ -138,8 +174,9 @@ describeInBrowsers('values', (open) => {
 		const first = calls.slice(start, start + 12).map((event) => (event.type === 'seen' ? event.value : event.type));
 		// `i`, `n` and `i < n` in both steps, and `n`. The call gets its value after the function returned.
 		expect(first).toEqual(['0', '1', 'true', '1', '1', 'false', 'function', '1', 'enter', 'exit', 'undefined', 'exit']);
-		// More than 20 different values aren't described anymore.
-		expect(calls.some((event) => event.type === 'seen' && event.value === undefined)).toBe(true);
+		// The report steps through all of them, also after the 20 different ones that it compares.
+		const values = calls.flatMap((event) => (event.type === 'seen' ? [event.value] : []));
+		expect(values).toContain('2500');
 		expect(agent.all('cut')).toEqual([]);
 	});
 

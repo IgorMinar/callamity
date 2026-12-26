@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CallReason, DiffReport, Finding, FunctionRef, ValueDifference } from '../diff/types.ts';
 import { instrument } from '../instrument/instrument.ts';
 import { parseWithMeriyah } from '../instrument/parse-meriyah.ts';
-import type { ObservedCall, ObservedFunction } from '../record/observed-calls.ts';
+import type { ObservedCall, ObservedEvent, ObservedFunction } from '../record/observed-calls.ts';
 import type { Observation } from '../record/recorder.ts';
 import type { Recording, TraceEvent } from '../trace/types.ts';
 import { explain as explainReport, focusOf } from './explain.ts';
@@ -283,17 +283,21 @@ describe('explaining a call that only one version makes', () => {
 	const url = { type: 'seen' as const, start: 22, end: 25 };
 	const observedG: ObservedFunction = { ref, textHash: g!.textHash };
 	const callee = { type: 'seen' as const, start: 27, end: 28, value: 'function' };
-	const ran: ObservedCall['steps'] = [
+	const ran: ObservedEvent[] = [
 		{ ...callee, fn: observedG },
 		{ type: 'ran', fn: observedG },
 		{ type: 'seen', ...at('g()') },
 	];
 	const step = (fn: FunctionRef) => ({ type: 'call' as const, fn });
-	const callWith = (value: string, steps: ObservedCall['steps'] = [], callers: string[] = []): ObservedCall => ({
-		fn: f!.textHash,
+	const callOf = (fn: string, events: ObservedEvent[], callers: string[] = []): ObservedCall => ({
+		fn,
+		agent: 0,
+		at: 0,
 		callers,
-		steps: [{ ...url, value }, ...steps],
+		steps: events.map((event, index) => ({ ...event, at: index + 1 })),
 	});
+	const callWith = (value: string, events: ObservedEvent[] = [], callers: string[] = []): ObservedCall =>
+		callOf(f!.textHash, [{ ...url, value }, ...events], callers);
 
 	function reportFor(finding: Partial<Finding>, a: ObservedCall[], b: ObservedCall[], source = SOURCE): DiffReport {
 		const { report, recording } = setUp(source);
@@ -336,13 +340,13 @@ describe('explaining a call that only one version makes', () => {
 		const source = `${prefix}switch (url) { case "http://a.test/x": g() } } function g() {} function h() {} f(); h();`;
 		const { functions } = setUp(source);
 		const [fn, called] = [functions[1]!, functions[2]!];
-		const steps = (value: string, others: ObservedCall['steps'] = []): ObservedCall => {
+		const steps = (value: string, others: ObservedEvent[] = []): ObservedCall => {
 			const start = source.indexOf('(url) { case') + 1;
-			return { fn: fn.textHash, callers: [], steps: [{ type: 'seen', start, end: start + 3, value }, ...others] };
+			return callOf(fn.textHash, [{ type: 'seen', start, end: start + 3, value }, ...others]);
 		};
 		const target = { ...ref, location: { ...location, column: called.column } };
 		const [start, end] = [source.indexOf('g()'), source.indexOf('g()') + 3];
-		const call: ObservedCall['steps'] = [
+		const call: ObservedEvent[] = [
 			{ type: 'ran', fn: { ref: target, textHash: called.textHash } },
 			{ type: 'seen', start, end },
 		];
@@ -357,7 +361,7 @@ describe('explaining a call that only one version makes', () => {
 	});
 
 	it('knows the condition for a scheduled callback', () => {
-		const scheduled: ObservedCall['steps'] = [
+		const scheduled: ObservedEvent[] = [
 			{ type: 'scheduled', kind: 'timeout' },
 			{ type: 'seen', ...at('g()') },
 		];
@@ -398,7 +402,7 @@ describe('explaining a call that only one version makes', () => {
 		const [first] = report.findings;
 		const inside = (fn: FunctionRef): Finding => ({ ...first!, in: { type: 'call', fn }, path: [] });
 		const top = { ...ref, name: 'f', location: { ...location, column: 1 } };
-		report.findings = [top, top, top, ref].map(inside);
+		report.findings = [top, top, top, top, ref].map(inside);
 		const focus = focusOf(report, [recording], [recording]);
 		expect(focus.map(({ functions, isOnlyForReason }) => [functions[0]!.fn.name, isOnlyForReason])).toEqual([
 			['f', undefined],

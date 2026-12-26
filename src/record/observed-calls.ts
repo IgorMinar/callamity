@@ -8,6 +8,12 @@ import type { TraceEvent } from '../trace/types.ts';
 export interface ObservedCall {
 	/** The text hash of the function. */
 	fn: string;
+	/** Each window or worker with its own event loop has a number. */
+	agent: number;
+	/** When it started, on the same scale as `at` of a step. It also identifies the call in its agent. */
+	at: number;
+	/** The call of the next focused function on the stack. */
+	parent?: number;
 	/** The same for the functions that led to the call, innermost first. An `await` in them doesn't matter. */
 	callers: string[];
 	/** In the order in which they happened. */
@@ -20,7 +26,10 @@ export interface ObservedFunction {
 	textHash: string;
 }
 
-export type ObservedStep =
+/** `at` counts what happened in all focused functions of an agent. */
+export type ObservedStep = { at: number } & ObservedEvent;
+
+export type ObservedEvent =
 	/** An expression got a value. The offsets count from the start of the function. */
 	| {
 			type: 'seen';
@@ -30,6 +39,8 @@ export type ObservedStep =
 			value?: string;
 			/** The recorded function that the value is. For others, `value` says what is known, see `probes.ts`. */
 			fn?: ObservedFunction;
+			/** The properties of an object, one per line: the name as JSON, a colon, and the value in words. */
+			properties?: string;
 	  }
 	/** A recorded function ran. The code called it, or a function of the browser did. */
 	| { type: 'ran'; fn: ObservedFunction }
@@ -41,12 +52,16 @@ export type ObservedStep =
 /** The same with the numbers from the events. */
 export interface RawCall {
 	fn: number;
+	at: number;
+	parent?: number;
 	callers: number[];
 	steps: RawStep[];
 }
 
-export type RawStep =
-	| { type: 'seen'; probe: number; value?: string; fn?: number }
+export type RawStep = { at: number } & RawEvent;
+
+type RawEvent =
+	| { type: 'seen'; probe: number; value?: string; fn?: number; properties?: string }
 	| { type: 'ran'; fn: number }
 	| { type: 'scheduled'; kind: string }
 	| { type: 'dispatched' };
@@ -75,6 +90,7 @@ export class CallObserver {
 	readonly #stack: Frame[] = [];
 	readonly #activations = new Map<number, Frame>();
 	#isUnbalanced = false;
+	#time = 0;
 
 	constructor(isFocused: (fn: number) => boolean) {
 		this.#isFocused = isFocused;
@@ -117,8 +133,8 @@ export class CallObserver {
 		}
 	}
 
-	#addStep(frame: Frame | undefined, step: RawStep): void {
-		if (frame?.call && this.#count(frame.call.fn)) frame.call.steps.push(step);
+	#addStep(frame: Frame | undefined, event: RawEvent): void {
+		if (frame?.call && this.#count(frame.call.fn)) frame.call.steps.push({ ...event, at: ++this.#time });
 	}
 
 	/** Returns whether there's still space for a call or a step of the function. */
@@ -138,7 +154,15 @@ export class CallObserver {
 		for (let frame = caller; frame?.fn !== undefined && callers.length < MAX_CALLERS; frame = frame.caller) {
 			callers.push(frame.fn);
 		}
-		const call: RawCall = { fn, callers, steps: [] };
+		let parent = caller;
+		while (parent && !parent.call) parent = parent.caller;
+		const call: RawCall = {
+			fn,
+			at: ++this.#time,
+			...(parent?.call && { parent: parent.call.at }),
+			callers,
+			steps: [],
+		};
 		this.calls.push(call);
 		return call;
 	}

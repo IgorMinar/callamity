@@ -111,13 +111,23 @@ The comparison needs functions that are the same in both modes. Another bundler 
 
 ## Explaining
 
-With `compare --explain`, both versions run three more times after the comparison. `focusOf()` picks the functions to look at: for the first three findings, the function in which the versions diverge, its callers, and what it calls. Both the proxy and the page find them by the hash of their text, which is the same in both versions, and wrap their expressions with `__ftT()`.
+With `compare --explain`, both versions run three more times after the comparison. `focusOf()` picks the functions to look at: for the first four findings, the function in which the versions diverge, its callers, and what it calls. Both the proxy and the page find them by the hash of their text, which is the same in both versions, and wrap their expressions with `__ftT()`.
 
 The page describes each value in words, such as `<button#save>`, with the browser's own getters, so it calls no code of the application. It reports each value of an expression once, and each new sequence of values in a call, because the values in a loop only mean something in their order. Such a sequence is sent as one step after another one, so what many calls have in common is only sent once. An expression has at most 100 steps in all of its calls together. If there are more, the recorder knows that some are missing, and the report doesn't claim that a loop ended. These values never go into a recording, and the recordings of these runs are deleted.
 
 With a scenario, `withPauses()` changes how the user behaves in these runs: they wait until the application is quiet before each step, for at most a second, and also between moving the mouse and clicking. Playwright does both at once, so everything that an application starts on `mouseover` races with the click. Before the recordings are deleted, `markTiming()` compares them like the first ones. A finding that isn't there anymore gets the doubt `timing`. In doubt it gets none: it's enough if something similar is left in the same function, or if there's noise. That's also why this comparison lists what is otherwise left out, such as small differences, which three recordings can't prove.
 
 `addValues()` then compares them. A value counts if every run of one version has it, and none of the other. If one version has no such value, the report shows the ones that both have, and says so. An expression comes first if everything that it's computed from is the same in both versions, because that's where they start to differ. It doesn't if it reads a property of an object of the application, because the difference then comes from the code that set the property. For an expression in a loop, `stepDifferences()` looks for a call in each version that starts in the same way, and lists the steps in which they differ. If there are several, it takes the ones that have the most in common.
+
+### Steps
+
+`createReplays()` in `src/report/replay.ts` makes the steps of the HTML report from the same runs. Each call that the `CallObserver` notes has a time, its caller among the noted ones, and each value with its place in the code. So nothing has to run again, and the application needs no more time.
+
+It takes one call from each version, and looks for the moment that matters: where the target is called, where its callback is scheduled, or the last condition before the other version goes another way. From there, it puts the steps of both versions next to each other, backwards, as long as they did the same. These are the `rows`, and the last one is the breaking point. If the other version doesn't get to the function at all, it looks in the callers. If a variable already had another value, it goes back to the expression that the variable got it from. Functions that only one version has, such as a getter of the framework, don't count as another way. What comes after the breaking point is separate for each version.
+
+The page also describes the properties of an object, but only data properties that it can read without calling code of the application.
+
+`AuthoredExpressions` finds an expression of a minified script in the original source. Source maps have positions for names, but not for the expressions around them. So it looks for an expression of the same type that starts with the same name, and at the same level if there are several.
 
 ### Names
 

@@ -5,6 +5,8 @@ import type {
 	LinkData,
 	PathData,
 	PlaceData,
+	ReplayData,
+	ReplayStepData,
 	ReportData,
 	RichText,
 	TreeData,
@@ -124,9 +126,13 @@ export function renderReport(data: ReportData): void {
 				return part.split(/`([^`]+)`/).map((piece, index) => (index % 2 ? el('code', {}, piece) : piece));
 			}
 			if (!isObject(part)) return withLinks ? functionLink(data.functions[part]!) : functionName(data.functions[part]!);
-			if ('code' in part) return el('code', {}, part.code);
+			if ('code' in part) return codeWithTip(part.code, part.tip);
 			return 'version' in part ? version(part.version) : placeLink(part.short, part, part.place);
 		});
+	}
+
+	function codeWithTip(code: string, tip: string | undefined): HTMLElement {
+		return tip ? el('code', { class: 'tip', tabindex: '0', 'data-tip': tip }, code) : el('code', {}, code);
 	}
 
 	function plainText(text: RichText): string {
@@ -139,6 +145,9 @@ export function renderReport(data: ReportData): void {
 			})
 			.join('');
 	}
+
+	/** In the text of a tooltip, it stands for a line between two parts. */
+	const TIP_RULE = '\n---\n';
 
 	/** Shows the tooltip of the link under the mouse, or of the one that has the focus. */
 	function installTooltips(): void {
@@ -160,7 +169,8 @@ export function renderReport(data: ReportData): void {
 			if (!element) return;
 			owner = element;
 			element.setAttribute('aria-describedby', 'tooltip');
-			tooltip.textContent = element.getAttribute('data-tip');
+			const parts = element.getAttribute('data-tip')!.split(TIP_RULE);
+			tooltip.replaceChildren(...parts.flatMap((part, index) => (index === 0 ? [part] : [el('hr', {}), part])));
 			tooltip.hidden = false;
 			const [link] = element.getClientRects();
 			if (!link) return;
@@ -292,15 +302,181 @@ export function renderReport(data: ReportData): void {
 		});
 	}
 
+	interface Token {
+		start: number;
+		end: number;
+		type: 'comment' | 'keyword' | 'string' | 'constant' | 'called';
+	}
+
+	/** What a line of code starts in, from the lines before it. */
+	interface LineStart {
+		isComment: boolean;
+		isTemplate: boolean;
+		/** The open braces in each `${` around the code. */
+		braces: readonly number[];
+	}
+
+	const CODE_START: LineStart = { isComment: false, isTemplate: false, braces: [] };
+	const KEYWORDS = new Set(
+		(
+			'as async await break case catch class const continue debugger default delete do else enum export extends false ' +
+			'finally for from function get if implements import in instanceof interface let new null of private protected ' +
+			'public readonly return satisfies set static super switch this throw true try typeof undefined var void while with yield'
+		).split(' '),
+	);
+	const CONSTANTS = new Set(['true', 'false', 'null', 'undefined']);
+	/** Names that are only keywords before another name, as in `get total()`, but not in `map.get(key)`. */
+	const CONTEXTUAL = new Set(
+		'as async from get implements interface of private protected public readonly satisfies set static'.split(' '),
+	);
+	/** What a line can have in a row. Everything else is one character. */
+	const CODE_PARTS =
+		/(?<comment>\/\/.*|\/\*)|(?<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?<number>\b\d[\w.]*)|(?<word>[\p{ID_Start}$_#][\p{ID_Continue}$]*)|(?<regex>\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/[a-z]*)|\s+|[^]/uy;
+
+	/** Finds the parts of a line that have a color. It only has to be right for people, so it doesn't need a parser. */
+	function tokensOf(text: string, start: LineStart): { tokens: Token[]; next: LineStart } {
+		const tokens: Token[] = [];
+		const braces = [...start.braces];
+		let { isComment, isTemplate } = start;
+		let position = 0;
+		/** The last word or character of the code before this position. */
+		let last = '';
+		const add = (type: Token['type'], end: number): void => {
+			tokens.push({ start: position, end, type });
+			position = end;
+		};
+		while (position < text.length) {
+			if (isComment) {
+				const end = text.indexOf('*/', position);
+				isComment = end === -1;
+				add('comment', isComment ? text.length : end + 2);
+				continue;
+			}
+			if (isTemplate) {
+				const [content = ''] = /^(?:\\[^]|\$(?!\{)|[^`\\$])*/.exec(text.slice(position))!;
+				const end = position + content.length;
+				isTemplate = end >= text.length;
+				if (text[end] === '$') {
+					braces.push(0);
+					add('string', end + 2);
+				} else add('string', Math.min(end + 1, text.length));
+				last = '`';
+				continue;
+			}
+			CODE_PARTS.lastIndex = position;
+			const match = CODE_PARTS.exec(text)!;
+			const [part] = match;
+			const { comment, string, number, word, regex } = match.groups!;
+			const end = position + part.length;
+			if (comment === '/*') {
+				isComment = true;
+				const close = text.indexOf('*/', end);
+				if (close !== -1) isComment = false;
+				add('comment', close === -1 ? text.length : close + 2);
+				continue;
+			}
+			if (comment !== undefined) {
+				add('comment', end);
+				continue;
+			}
+			if (string !== undefined) add('string', end);
+			else if (number !== undefined) add('constant', end);
+			else if (word !== undefined) {
+				const isName = last === '.' || (CONTEXTUAL.has(word) && !/^\s+[\p{ID_Start}$_#{[(*]/u.test(text.slice(end)));
+				const rest = text.slice(end);
+				const isKeyword = !isName && KEYWORDS.has(word) && (word === 'default' || !/^:(?!:)/.test(rest));
+				if (isKeyword) add(CONSTANTS.has(word) ? 'constant' : 'keyword', end);
+				else if (/^\s*(?:\?\.)?\(/.test(rest)) add('called', end);
+				// Classes, and constants such as `MAX_SIZE`.
+				else if (/^\p{Lu}/u.test(word)) add('constant', end);
+			} else if (regex !== undefined) {
+				// Otherwise it's a division.
+				if (last === '' || /^(?:[(,=:[!&|?{};+*%~^>-]|return|typeof|case|in|of|=>)$/.test(last)) add('string', end);
+				else {
+					position++;
+					last = '/';
+					continue;
+				}
+			} else if (part === '`') {
+				isTemplate = true;
+				add('string', end);
+			} else if (part === '{' && braces.length > 0) braces[braces.length - 1]!++;
+			else if (part === '}' && braces.length > 0 && braces[braces.length - 1]!-- === 0) {
+				braces.pop();
+				isTemplate = true;
+				add('string', end);
+			}
+			if (part.trim()) last = part;
+			position = end;
+		}
+		return { tokens, next: { isComment, isTemplate, braces } };
+	}
+
+	const lineStarts = new Map<number, Map<number, LineStart>>();
+	/** What each line of a file starts in. A snippet can start in the middle of a comment. */
+	function lineStartsOf(file: number): Map<number, LineStart> {
+		let starts = lineStarts.get(file);
+		if (!starts) {
+			lineStarts.set(file, (starts = new Map()));
+			for (const { line, text } of data.files[file]!.parts) {
+				let start = firstLineStart(text);
+				for (const [offset, content] of text.split('\n').entries()) {
+					starts.set(line + offset, start);
+					// Nobody can read these, and they take a while.
+					if (content.length <= LONGEST_COLORED_LINE) start = tokensOf(content, start).next;
+				}
+			}
+		}
+		return starts;
+	}
+
+	/** For code whose start isn't known: it ends a comment that it doesn't start. */
+	function firstLineStart(text: string): LineStart {
+		const end = text.indexOf('*/');
+		const start = text.indexOf('/*');
+		return { ...CODE_START, isComment: end !== -1 && (start === -1 || end < start) };
+	}
+
+	/** The colors of the lines of a snippet. */
+	function colorsOf(lines: { line: number; text: string }[], file: number | undefined): Map<number, Token[]> {
+		const known = file === undefined ? undefined : lineStartsOf(file);
+		let start = firstLineStart(lines.map(({ text }) => text).join('\n'));
+		return new Map(
+			lines.map(({ line, text }) => {
+				const { tokens, next } = tokensOf(text, known?.get(line) ?? start);
+				start = next;
+				return [line, tokens];
+			}),
+		);
+	}
+
+	/** A part of a line of code, with its colors. */
+	function colored(text: string, tokens: Token[], from = 0, until = text.length): Child[] {
+		const parts: Child[] = [];
+		let position = from;
+		for (const { start, end, type } of tokens) {
+			if (end <= position || start >= until) continue;
+			const tokenStart = Math.max(start, position);
+			const tokenEnd = Math.min(end, until);
+			parts.push(text.slice(position, tokenStart), el('span', { class: type }, text.slice(tokenStart, tokenEnd)));
+			position = tokenEnd;
+		}
+		return [...parts, text.slice(position, until)];
+	}
+
 	/** The source code, and below the line in question what each version does there. */
 	function findingDiff(finding: FindingData): HTMLElement {
-		const { source, scope, after, changed, hasPlace } = finding;
+		const { source, scope, after, hasPlace } = finding;
 		const marked = markedSides(finding);
 		const changes = el(
 			'div',
 			{ class: 'changes' },
 			change('a', marked.a, hasPlace.a && editorLinks(finding.a)),
 			change('b', marked.b, hasPlace.b && editorLinks(finding.b)),
+		);
+		const colors = colorsOf(
+			(source?.lines ?? []).map(({ line, parts }) => ({ line, text: parts.join('') })),
+			source?.place.embedded?.file,
 		);
 		const lines = (source?.lines ?? []).map(({ line, parts }) =>
 			el(
@@ -310,7 +486,11 @@ export function renderReport(data: ReportData): void {
 				el(
 					'code',
 					{},
-					parts.map((part, index) => (index % 2 ? el('mark', {}, part) : part)),
+					parts.map((part, index) => {
+						if (index % 2) return el('mark', {}, part);
+						const from = parts.slice(0, index).join('').length;
+						return colored(parts.join(''), colors.get(line)!, from, from + part.length);
+					}),
 				),
 			),
 		);
@@ -338,15 +518,19 @@ export function renderReport(data: ReportData): void {
 					),
 			),
 			el('div', { class: 'source' }, lines.slice(0, last + 1), changes, lines.slice(last + 1)),
-			changed &&
-				el(
-					'p',
-					{ class: 'muted' },
-					"The code of this function isn't the same in ",
-					version(changed.side),
-					': ',
-					sentence([changed.fn], true),
-				),
+			changedNote(finding),
+		);
+	}
+
+	function changedNote({ changed }: FindingData): Child {
+		if (!changed) return undefined;
+		return el(
+			'p',
+			{ class: 'muted' },
+			"The code of this function isn't the same in ",
+			version(changed.side),
+			': ',
+			sentence([changed.fn], true),
 		);
 	}
 
@@ -438,6 +622,736 @@ export function renderReport(data: ReportData): void {
 		);
 	}
 
+	/** Whether all steppers show the values next to the code. */
+	let hasInlineValues = false;
+	/** How much code a stepper shows before and after the current line. */
+	const LINES_AROUND = 5;
+	const LONGEST_COLORED_LINE = 5000;
+
+	/** Goes back and forth in time through what both versions did, with the variables of each function on the stack. */
+	function stepper(finding: FindingData, replay: ReplayData): HTMLElement {
+		const { rows, after, frames, functions, expressions, values } = replay;
+		type Side = 'a' | 'b';
+		/** The breaking point. What comes later is only about the version that the user follows. */
+		const start = rows.length - 1;
+		const isShared = after.a !== undefined && after.b !== undefined;
+		/** If only one version gets here, nobody knows where the other one took another way. */
+		const pointName = isShared ? 'Breaking point' : 'Difference';
+		const thePoint = `the ${pointName.toLowerCase()}`;
+		// The broken version is the more interesting one.
+		let followed: Side = after.b ? 'b' : 'a';
+		const last = (): number => start + after[followed]!.length;
+		type State = { locals: Map<string, number>; outside: Map<string, number>; results: Map<string, number> };
+		let now = start;
+		/** The frame that the user looks at, if it's not the one that runs. */
+		let chosen: number | undefined;
+
+		const stepAt = (time: number, side: Side = followed): ReplayStepData | undefined =>
+			time <= start ? rows[time]?.[side] : after[side]?.[time - start - 1];
+		const stackOf = (frame: number): number[] => {
+			const list: number[] = [];
+			for (let next: number | undefined = frame; next !== undefined; next = frames[next]!.parent) list.push(next);
+			return list;
+		};
+		/** The same call in the other version. After the breaking point, it's at another time. */
+		const otherOf = (frame: number): number | undefined => (now > start ? undefined : frames[frame]!.other);
+		const nameOf = (frame: number): Child => functionLink(data.functions[functions[frames[frame]!.fn]!.fn]!);
+
+		/** What is known about a call of a function at this time. */
+		function stateOf(frame: number): State {
+			const { side, constants, before } = frames[frame]!;
+			const state: State = { locals: new Map(), outside: new Map(), results: new Map() };
+			for (const { name, value } of constants) state.locals.set(name, value);
+			const note = (index: number, value: number): void => {
+				const { kind, text, assigns } = expressions[index]!;
+				const group = kind === 'result' ? state.results : kind === 'local' ? state.locals : state.outside;
+				// The latest result comes last.
+				if (kind === 'result') group.delete(text);
+				group.set(text, value);
+				if (assigns) (assigns.kind === 'local' ? state.locals : state.outside).set(assigns.name, value);
+			};
+			for (const { expression, value } of before) note(expression, value);
+			for (let time = 0; time <= now; time++) {
+				const step = stepAt(time, side);
+				if (step?.frame === frame && step.value !== undefined) note(step.expression!, step.value);
+			}
+			return state;
+		}
+
+		/** Where a function is at this time. */
+		function expressionOf(frame: number): number | undefined {
+			const { side, before } = frames[frame]!;
+			for (let time = now; time >= 0; time--) {
+				const step = stepAt(time, side);
+				if (step?.frame === frame && step.expression !== undefined) return step.expression;
+			}
+			return before.at(-1)?.expression;
+		}
+
+		function valueText(index: number): Child {
+			const { text, tip, fn } = values[index]!;
+			if (fn === undefined) return codeWithTip(text, tip);
+			return [el('code', {}, 'ƒ '), functionLink(data.functions[fn]!, 'without a name')];
+		}
+
+		function plainValue(index: number): string {
+			const { text, fn } = values[index]!;
+			return fn === undefined ? text : `ƒ ${data.functions[fn]!.name ?? data.functions[fn]!.short}`;
+		}
+
+		function valueView(index: number): Child {
+			const { properties } = values[index]!;
+			if (!properties?.length) return valueText(index);
+			return el(
+				'details',
+				{ class: 'object' },
+				el('summary', {}, valueText(index)),
+				el(
+					'dl',
+					{},
+					properties.map(([name, value]) => [el('dt', {}, el('code', {}, name)), el('dd', {}, el('code', {}, value))]),
+				),
+			);
+		}
+
+		const isSame = (x: number, y: number): boolean => {
+			const [first, second] = [values[x]!, values[y]!];
+			return first.fn === undefined && second.fn === undefined ? first.text === second.text : first.fn === second.fn;
+		};
+
+		function what(): Child[] {
+			const step = stepAt(now)!;
+			const row = now <= start && isShared ? rows[now]! : undefined;
+			const prefix = !row && [shortVersion(followed), ' '];
+			if (step.calls !== undefined) return [prefix, 'calls ', functionLink(data.functions[step.calls]!, 'a function')];
+			if (step.scheduled !== undefined) return [prefix, `adds a ${step.scheduled}`];
+			if (step.value === undefined) return [prefix, 'runs a callback or an event'];
+			const { text, assigns } = expressions[step.expression!]!;
+			const subject = [assigns && [el('code', {}, assigns.name), ' = '], el('code', {}, text)];
+			if (!row?.isDifferent) return [prefix, subject, ' is ', valueText(step.value)];
+			const [a, b] = [row.a!.value!, row.b!.value!];
+			return [subject, ' is:', el('div', { class: 'changes' }, change('a', valueText(a)), change('b', valueText(b)))];
+		}
+
+		/** A name in the code, with what is known about it at this time. */
+		interface KnownName {
+			column: number;
+			text: string;
+			label: string;
+			a?: number | undefined;
+			b?: number | undefined;
+			/** Only one version makes this call, so there is nothing to compare. */
+			isAlone: boolean;
+		}
+
+		/** The names in the code of a function that have a value now, by line. */
+		function knownNames(frame: number): Map<number, KnownName[]> {
+			const { side, fn } = frames[frame]!;
+			const other = otherOf(frame);
+			const states: Partial<Record<Side, State>> = {
+				[side]: stateOf(frame),
+				...(other !== undefined && { [side === 'a' ? 'b' : 'a']: stateOf(other) }),
+			};
+			const lines = new Map<number, KnownName[]>();
+			const add = (token: { text: string; line: number; column: number }, label: string, isResult: boolean): void => {
+				const read = (state: State | undefined): number | undefined =>
+					isResult ? state?.results.get(label) : (state?.locals.get(label) ?? state?.outside.get(label));
+				const known = { a: read(states.a), b: read(states.b) };
+				if (known.a === undefined && known.b === undefined) return;
+				const names = lines.get(token.line) ?? [];
+				lines.set(token.line, names);
+				if (names.some((known) => known.column === token.column && known.label === label)) return;
+				names.push({ column: token.column, text: token.text, label, isAlone: other === undefined, ...known });
+			};
+			for (const token of functions[fn]!.bindings) add(token, token.text, false);
+			for (const { fn: owner, token, text, kind } of expressions) {
+				if (owner === fn && token) add(token, text, kind === 'result');
+			}
+			return lines;
+		}
+
+		const isKnownSame = ({ a, b, isAlone }: KnownName): boolean =>
+			isAlone || (a !== undefined && b !== undefined && isSame(a, b));
+		/** If only one version read it, nobody knows. */
+		const isKnownDifferent = ({ a, b, isAlone }: KnownName): boolean =>
+			!isAlone && a !== undefined && b !== undefined && !isSame(a, b);
+
+		function tipOf(known: KnownName): string {
+			const withProperties = (index: number): string =>
+				[plainValue(index), ...(values[index]!.properties ?? []).map(([name, value]) => `    ${name}: ${value}`)].join(
+					'\n',
+				);
+			const { a, b, label } = known;
+			if (isKnownSame(known)) return `${label} = ${withProperties((a ?? b)!)}`;
+			const width = Math.max(data.modes.a.short.length, data.modes.b.short.length) + 1;
+			// Like the lines of the timeline after the breaking point. Without both values, they may still be the same.
+			const isFork = a !== undefined && b !== undefined;
+			const line = (side: Side, value: number | undefined): string => {
+				const mark = isFork ? (side === 'a' ? '╱ ' : '╲ ') : '';
+				const text = value === undefined ? 'not known here' : withProperties(value);
+				return `${mark}${`${data.modes[side].short}:`.padEnd(width)} ${text}`;
+			};
+			return `${label} =${TIP_RULE}${line('a', a)}\n${line('b', b)}`;
+		}
+
+		/** One line of code, with a mark around a part of it, and with the names that have a value. */
+		function codeLine(text: string, tokens: Token[], names: KnownName[], from = 0, until = 0): Child[] {
+			const parts: { start: number; end: number; tip?: string; isDifferent?: boolean }[] = [];
+			for (const [column, all] of Map.groupBy(names, ({ column }) => column)) {
+				const start = column - 1;
+				const end = start + all[0]!.text.length;
+				// Characters that nobody can see are longer in the report.
+				if (text.slice(start, end) !== all[0]!.text) continue;
+				parts.push({ start, end, tip: all.map(tipOf).join('\n\n'), isDifferent: all.some(isKnownDifferent) });
+			}
+			const cuts = [0, from, until, text.length, ...parts.flatMap(({ start, end }) => [start, end])];
+			const edges = [...new Set(cuts)].sort((x, y) => x - y);
+			const pieces = edges.slice(0, -1).map((start, index) => {
+				const end = edges[index + 1]!;
+				const piece = text.slice(start, end);
+				const part = parts.find((part) => part.start <= start && end <= part.end);
+				const isMarked = from <= start && end <= until;
+				// The mark has a color that no other one goes with.
+				const content = isMarked ? piece : colored(text, tokens, start, end);
+				const node = part?.tip
+					? el('span', { class: part.isDifferent ? 'known different' : 'known', 'data-tip': part.tip }, content)
+					: content;
+				return { node, isMarked };
+			});
+			const marked = pieces.filter(({ isMarked }) => isMarked);
+			const first = pieces.findIndex(({ isMarked }) => isMarked);
+			if (first === -1) return pieces.map(({ node }) => node);
+			return [
+				pieces.slice(0, first).map(({ node }) => node),
+				el(
+					'mark',
+					{},
+					marked.map(({ node }) => node),
+				),
+				pieces.slice(first + marked.length).map(({ node }) => node),
+			];
+		}
+
+		/** The values of a line, after its code, like in the debugger of a browser. */
+		function inlineValues(names: KnownName[]): Child {
+			// That a name stands for a function says nothing new, unless it's another one in the other version.
+			const isPlainFunction = (known: KnownName): boolean =>
+				isKnownSame(known) && /^(?:ƒ |\[native\] )/.test(plainValue((known.a ?? known.b)!));
+			const shown = [...new Map(names.map((name) => [name.label, name])).values()].filter(
+				(known) => !isPlainFunction(known),
+			);
+			if (shown.length === 0) return undefined;
+			const short = (index: number | undefined): string => {
+				const text = index === undefined ? '?' : plainValue(index);
+				return text.length > 40 ? `${text.slice(0, 39)}…` : text;
+			};
+			return el(
+				'span',
+				{ class: 'inline-values' },
+				shown.map((known) =>
+					el(
+						'span',
+						{ 'data-tip': tipOf(known) },
+						`${known.label} = `,
+						isKnownSame(known)
+							? short(known.a ?? known.b)
+							: [
+									el('span', { class: 'delta a' }, short(known.a)),
+									' ',
+									el('span', { class: 'delta b' }, short(known.b)),
+								],
+					),
+				),
+			);
+		}
+
+		/** The line of the difference that the finding is about, if it comes after this code in the same file. */
+		function effectLine(fn: number, last: number): number {
+			const { source } = finding;
+			const line = source?.lines.find(({ parts }) => parts.length > 1)?.line ?? 0;
+			const fileOf = ({ place }: { place: string }): string => place.replace(/:\d+:\d+$/, '');
+			const isSameFile = source && fileOf(source.place) === fileOf(data.functions[functions[fn]!.fn]!);
+			return isSameFile && last < line && line <= last + LINES_AROUND ? line : last;
+		}
+
+		/** What happens at the marked code, and at the breaking point also what that leads to. */
+		function notes(frame: number): { step?: HTMLElement; effect?: HTMLElement } {
+			if (frame !== stepAt(now)!.frame) return {};
+			const isCause = now === start && rows[now]!.isDifferent;
+			const { kind, tooLate } = finding;
+			const cause = el('strong', { class: 'role' }, 'Cause');
+			let step: HTMLElement | undefined = el('div', { class: 'note' }, isCause && cause, what());
+			if (now !== start) return { step };
+			// Both do the same here. What comes later is what differs.
+			if (kind === 'not-fired' && !isCause)
+				step = tooLate && el('div', { class: 'note' }, cause, sentence(capitalized(tooLate)));
+			const { a, b } = markedSides(finding);
+			const effect = el(
+				'div',
+				{ class: 'note effect' },
+				el('strong', { class: 'role' }, 'Effect'),
+				el('div', { class: 'changes' }, change('a', a), change('b', b)),
+			);
+			return { ...(step && { step }), effect };
+		}
+
+		function snippet(frame: number): Child {
+			const { step, effect } = notes(frame);
+			const index = expressionOf(frame);
+			if (index === undefined) {
+				return el('div', { class: 'source' }, el('p', { class: 'gap' }, 'The source code is not known.'), step, effect);
+			}
+			const { fn, start: from, end, excerpt } = expressions[index]!;
+			const row = (number: number, isMarked: boolean, ...code: Child[]): HTMLElement =>
+				el(
+					'span',
+					{ class: isMarked ? 'line marked' : 'line' },
+					el('span', { class: 'number' }, String(number)),
+					el('code', {}, code),
+				);
+			if (excerpt) {
+				const line = excerpt.join('');
+				const [before, text] = excerpt;
+				const code = codeLine(line, tokensOf(line, CODE_START).tokens, [], before.length, before.length + text.length);
+				return el('div', { class: 'source' }, row(from.line, true, code), step, effect);
+			}
+			const { lines } = functions[fn]!;
+			const known = knownNames(frame);
+			// A call can have a whole function as its argument.
+			const last = Math.min(end.line, from.line + 2);
+			const effectAt = effectLine(fn, last);
+			const shown = Array.from(
+				{ length: last - from.line + 2 * LINES_AROUND + 1 },
+				(_, i) => from.line - LINES_AROUND + i,
+			);
+			const colors = colorsOf(
+				shown.flatMap((line) => (lines[line] === undefined ? [] : [{ line, text: lines[line] }])),
+				data.functions[functions[fn]!.fn]!.embedded?.file,
+			);
+			const result: Child[] = [];
+			for (const line of shown) {
+				const text = lines[line];
+				if (text === undefined) continue;
+				const names = known.get(line) ?? [];
+				const isMarked = from.line <= line && line <= last;
+				const first = line === from.line ? from.column - 1 : (/\S/.exec(text)?.index ?? 0);
+				const until = line === end.line ? end.column - 1 : text.length;
+				const tokens = colors.get(line)!;
+				const code = isMarked ? codeLine(text, tokens, names, first, until) : codeLine(text, tokens, names);
+				result.push(row(line, isMarked, code, hasInlineValues && inlineValues(names)));
+				if (line === last) result.push(step);
+				if (line === effectAt) result.push(effect);
+			}
+			return el('div', { class: 'source' }, result);
+		}
+
+		function variables(frame: number): Child[] {
+			const { side } = frames[frame]!;
+			const other = otherOf(frame);
+			const own = stateOf(frame);
+			const others = other === undefined ? undefined : stateOf(other);
+			const [a, b] = side === 'a' ? [own, others] : [others, own];
+			const group = (title: string, key: keyof State, limit = Infinity): Child => {
+				const names = [...new Set([...(a?.[key].keys() ?? []), ...(b?.[key].keys() ?? [])])];
+				if (key === 'results') names.reverse();
+				const lines = names.map((name) => {
+					const [valueA, valueB] = [a?.[key].get(name), b?.[key].get(name)];
+					const label = el('th', { scope: 'row' }, el('code', {}, name));
+					const single = valueA ?? valueB;
+					if (!others || (valueA !== undefined && valueB !== undefined && isSame(valueA, valueB))) {
+						return el(
+							'tr',
+							{},
+							label,
+							el('td', { colspan: '2', ...(others && { class: 'same' }) }, valueView(single!)),
+						);
+					}
+					const cell = (name: Side, value: number | undefined): HTMLElement =>
+						el(
+							'td',
+							{ class: name },
+							value === undefined ? el('span', { class: 'muted' }, 'not known here') : valueView(value),
+						);
+					const isDifferent = valueA !== undefined && valueB !== undefined;
+					return el('tr', isDifferent ? { class: 'different' } : {}, label, cell('a', valueA), cell('b', valueB));
+				});
+				if (lines.length === 0) return undefined;
+				const body = el('tbody', {}, lines.slice(0, limit));
+				const rest = lines.slice(limit);
+				if (rest.length > 0) {
+					const more = button(`Show ${rest.length} more`, () => {
+						more.closest('tr')!.remove();
+						body.append(...rest);
+					});
+					body.append(el('tr', {}, el('td', { colspan: '3' }, more)));
+				}
+				const heading = el('tr', {}, el('th', { scope: 'col', colspan: '3' }, title));
+				return [el('thead', {}, heading), body];
+			};
+			const groups = [
+				group('Parameters and local variables', 'locals'),
+				group('Variables from outside', 'outside'),
+				group('Properties and results, the latest first', 'results', 6),
+			].filter(Boolean);
+			if (groups.length === 0) return [el('p', { class: 'muted' }, 'It has not read anything yet.')];
+			return [
+				el(
+					'table',
+					{},
+					el(
+						'thead',
+						{ class: 'versions' },
+						el(
+							'tr',
+							{},
+							el('td', {}),
+							others
+								? [el('th', { scope: 'col' }, shortVersion('a')), el('th', { scope: 'col' }, shortVersion('b'))]
+								: el('th', { scope: 'col', colspan: '2' }, shortVersion(side)),
+						),
+					),
+					groups,
+				),
+			];
+		}
+
+		/** Whether a function gets to another line with this step. */
+		function isNewLine(time: number): boolean {
+			const { frame, expression } = stepAt(time)!;
+			const current = expression === undefined ? undefined : expressions[expression]!;
+			// Without lines to show, such as in minified code, every step counts.
+			if (!current || current.excerpt) return true;
+			for (let before = time - 1; before >= 0; before--) {
+				const step = stepAt(before);
+				if (step?.frame !== frame || step.expression === undefined) continue;
+				return expressions[step.expression]!.start.line !== current.start.line;
+			}
+			return true;
+		}
+		/**
+		 * Another line of this function, or its caller, like in a debugger. It leaves out the functions that this one calls,
+		 * but it stops at the breaking point, even inside of them.
+		 */
+		function over(direction: 1 | -1): number {
+			const from = stepAt(now)!.frame;
+			const around = stackOf(from);
+			let latest = now;
+			for (let time = now + direction; time >= 0 && time <= last(); time += direction) {
+				if (time === start) return start;
+				const { frame } = stepAt(time)!;
+				if (frame === from) {
+					if (isNewLine(time)) return time;
+					latest = time;
+				} else if (around.includes(frame) || stackOf(frame).at(-1) !== around.at(-1)) return time;
+			}
+			return latest;
+		}
+		/** Where values already differed, although both versions went on the same way. */
+		const earlier = rows.slice(0, start).flatMap(({ isDifferent }, row) => (isDifferent ? [row] : []));
+		/** The closest of these places, or the breaking point. */
+		function skip(direction: 1 | -1): number {
+			const places = [...earlier, start];
+			return (direction === 1 ? places.find((row) => row > now) : places.findLast((row) => row < now)) ?? now;
+		}
+		function go(time: number): void {
+			now = Math.max(0, Math.min(last(), time));
+			chosen = undefined;
+			update();
+		}
+		/** From the breaking point on, the steps are those of this version. */
+		function follow(side: Side): void {
+			followed = side;
+			go(now);
+		}
+		const controls = {
+			backOver: button('◀◀ Back over', () => go(over(-1))),
+			back: button('◀ Back', () => go(now - 1)),
+			home: button(pointName, () => go(start)),
+			next: button('Step ▶', () => go(now + 1)),
+			nextOver: button('Step over ▶▶', () => go(over(1))),
+			skipBack: button('', () => go(skip(-1))),
+			skipNext: button('', () => go(skip(1))),
+		};
+		const pipe = (): HTMLElement => el('span', { class: 'pipe' });
+		controls.skipBack.append(el('span', { 'aria-hidden': 'true' }, '◀ ', pipe()));
+		controls.skipNext.append(el('span', { 'aria-hidden': 'true' }, pipe(), ' ▶'));
+		controls.skipBack.setAttribute('aria-label', 'Previous value that differs');
+		controls.skipNext.setAttribute('aria-label', 'Next value that differs');
+		controls.home.replaceChildren(el('span', { class: 'dot', 'aria-hidden': 'true' }));
+		controls.home.setAttribute('aria-label', `Go to ${thePoint}`);
+		controls.home.dataset.tip = `Go to ${thePoint}`;
+		const slider = el('input', { type: 'range', min: '0', 'aria-label': 'Position in the recording' });
+		slider.addEventListener('input', () => go(Number(slider.value)));
+
+		/** Where the breaking point is on the timeline, in percent. The two parts have their own scales. */
+		const fork = 62;
+		const branches: Side[] = isShared ? ['a', 'b'] : [followed];
+		const heightOf = (side: Side): number => (!isShared ? 50 : side === 'a' ? 22 : 78);
+		const svg = (name: string, attributes: Record<string, string>, ...children: Element[]): Element => {
+			const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+			for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+			element.append(...children);
+			return element;
+		};
+		const lines = branches.map((side) => {
+			const height = heightOf(side);
+			const bend = fork + 6;
+			const path = `M${fork},50 C${fork + 3},50 ${fork + 3},${height} ${bend},${height} L100,${height}`;
+			return svg('path', { d: path, class: `branch ${side}` });
+		});
+		/** The values at this place, if they differ. */
+		function differenceAt(row: number): string {
+			const { a, b, isDifferent } = rows[row]!;
+			if (!isDifferent || a?.value === undefined || b?.value === undefined) return '';
+			const { text, assigns } = expressions[a.expression!]!;
+			return `${TIP_RULE}${tipOf({ label: assigns?.name ?? text, text, column: 0, a: a.value, b: b.value, isAlone: false })}`;
+		}
+		/** For the arrow keys. The outline is only for people who got there with the keyboard. */
+		const focusSlider = (): void => {
+			const options: FocusOptions & { focusVisible: boolean } = { preventScroll: true, focusVisible: false };
+			slider.focus(options);
+		};
+		const pipes = earlier.map((row) => {
+			const tip = `A value that differs, but both versions still do the same${differenceAt(row)}`;
+			const mark = el('span', { class: 'earlier', 'data-tip': tip }, pipe());
+			mark.style.left = `${fork * (row / start)}%`;
+			// The mouse is less exact than the steps.
+			mark.addEventListener('pointerdown', (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				focusSlider();
+				go(row);
+			});
+			return mark;
+		});
+		const thumb = el('span', { class: 'thumb' });
+		const pointTip = isShared
+			? `${pointName}: from here on, the versions do different things${differenceAt(start)}`
+			: `${pointName}: only "${data.modes[followed].short}" gets here in this recording`;
+		const marks = [el('span', { class: 'fork-label' }, pointName), el('span', { class: 'dot', 'data-tip': pointTip })];
+		// The policy of the page doesn't allow style attributes.
+		for (const mark of marks) mark.style.left = `${fork}%`;
+		const track = el(
+			'div',
+			{ class: 'track' },
+			svg(
+				'svg',
+				{ viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+				svg('path', { d: `M0,50 L${fork},50`, class: isShared ? 'trunk' : `branch ${followed}` }),
+				...lines,
+			),
+			...pipes,
+			...marks,
+			thumb,
+			slider,
+		);
+		/** Goes to the place under the mouse. After the breaking point, the closer line is the version to follow. */
+		const goTo = ({ clientX, clientY }: PointerEvent): void => {
+			const { left, top, width, height } = track.getBoundingClientRect();
+			const x = Math.max(0, Math.min(100, ((clientX - left) / width) * 100));
+			if (x < fork - 1) go(Math.round((x / fork) * start));
+			else if (x <= fork + 1) go(start);
+			else {
+				if (isShared) followed = clientY < top + height / 2 ? 'a' : 'b';
+				go(start + Math.max(1, Math.round(((x - fork) / (100 - fork)) * after[followed]!.length)));
+			}
+		};
+		track.addEventListener('pointerdown', (event) => {
+			event.preventDefault();
+			track.setPointerCapture(event.pointerId);
+			focusSlider();
+			goTo(event);
+		});
+		track.addEventListener('pointermove', (event) => {
+			if (track.hasPointerCapture(event.pointerId)) goTo(event);
+		});
+		const picks = branches.map((side) => {
+			const pick = button('', () => follow(side));
+			pick.className = side;
+			pick.append(shortVersion(side));
+			return pick;
+		});
+		/** The same fork as on the timeline, between the breaking point and the two versions. */
+		const forkLines = branches.map((side) =>
+			svg('path', {
+				d: `M0,50 C50,50 50,${side === 'a' ? 25 : 75} 100,${side === 'a' ? 25 : 75}`,
+				class: `branch ${side}`,
+			}),
+		);
+		const toggle = el(
+			'div',
+			{ class: 'picks', role: 'group', 'aria-label': 'Timeline to follow' },
+			svg('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, ...forkLines),
+			el('div', {}, picks),
+		);
+		// They are only for the mouse, because the toggle does the same.
+		const ends = branches.map((side) => {
+			const end = shortVersion(side);
+			end.addEventListener('click', () => follow(side));
+			return end;
+		});
+
+		const inline = el('input', { type: 'checkbox' });
+		inline.addEventListener('change', () => {
+			hasInlineValues = inline.checked;
+			update();
+		});
+		const title = el('div', { class: 'name' });
+		const file = el('div', { class: 'name' });
+		const code = el('div', {});
+		const frameList = el('ol', {});
+		const variableList = el('div', { class: 'variables' });
+
+		/** Long lines can take more space than there is, above all on a phone. */
+		function showMarkedLine(): void {
+			const [source, marked] = [code.firstElementChild, code.querySelector('.marked')];
+			if (!source || !marked) return;
+			const top = marked.getBoundingClientRect().top - source.getBoundingClientRect().top;
+			if (source.scrollHeight > source.clientHeight) source.scrollTop += top - source.clientHeight / 4;
+		}
+
+		function update(): void {
+			const running = stepAt(now)!.frame;
+			const shown = chosen ?? running;
+			slider.max = String(last());
+			slider.value = String(now);
+			const isAfter = now > start;
+			const x = isAfter
+				? fork + ((now - start) / after[followed]!.length) * (100 - fork)
+				: fork * (start === 0 ? 1 : now / start);
+			// The line bends right after the breaking point.
+			const bent = Math.min(1, Math.max(0, (x - fork) / 6));
+			const y = 50 + (heightOf(followed) - 50) * bent * bent * (3 - 2 * bent);
+			thumb.style.left = `${x}%`;
+			thumb.style.top = `${y}%`;
+			for (const [index, side] of branches.entries()) {
+				const isFollowed = side === followed;
+				for (const { classList } of [lines[index]!, forkLines[index]!]) {
+					classList.toggle('followed', isFollowed);
+				}
+				picks[index]!.setAttribute('aria-pressed', String(isFollowed));
+			}
+			const distance = now - start;
+			slider.setAttribute(
+				'aria-valuetext',
+				distance === 0
+					? `At ${thePoint}`
+					: `${count(Math.abs(distance), 'step')} ${isAfter ? 'after' : 'before'} ${thePoint}${isAfter && isShared ? `, in ${data.modes[followed].short}` : ''}`,
+			);
+			for (const [name, isPossible] of [
+				['backOver', over(-1) !== now],
+				['back', now > 0],
+				['home', distance !== 0],
+				['next', now < last()],
+				['nextOver', over(1) !== now],
+				['skipBack', skip(-1) !== now],
+				['skipNext', skip(1) !== now],
+			] as const) {
+				controls[name].setAttribute('aria-disabled', String(!isPossible));
+			}
+			const overTip = 'without going into the functions that this line calls';
+			controls.backOver.dataset.tip =
+				over(-1) === now && now > 0
+					? 'The recording starts inside of a function that this line calls'
+					: `To the previous line, ${overTip}\nShift + left arrow key`;
+			controls.nextOver.dataset.tip =
+				over(1) === now && now < last()
+					? 'The recording ends inside of a function that this line calls'
+					: `To the next line, ${overTip}\nShift + right arrow key`;
+			title.replaceChildren();
+			const { place, short, editor } = data.functions[functions[frames[shown]!.fn]!.fn]!;
+			const isWaiting = shown !== running;
+			append(title, [
+				isWaiting ? 'Waiting in ' : distance === 0 ? [el('strong', {}, pointName), ' in '] : 'In ',
+				nameOf(shown),
+			]);
+			file.replaceChildren();
+			append(file, [
+				el('span', { class: 'file-name', 'data-tip': place }, short.replace(/:\d+:\d+$/, '')),
+				editor && [' ', el('a', { class: 'muted', href: editor }, 'Open in editor')],
+			]);
+			inline.checked = hasInlineValues;
+			code.replaceChildren();
+			append(code, [snippet(shown)]);
+			showMarkedLine();
+			const stack = stackOf(running);
+			frameList.replaceChildren(
+				...stack.flatMap((frame) => {
+					const { fn } = functions[frames[frame]!.fn]!;
+					const { name, short, isTopLevel } = data.functions[fn]!;
+					const choose = button('', () => {
+						chosen = frame;
+						update();
+						frameList.querySelector<HTMLElement>('[aria-current]')?.focus();
+					});
+					choose.append(
+						isTopLevel ? el('span', {}, 'the script') : el('code', {}, name ?? 'anonymous'),
+						el('span', { class: 'file-name' }, short.replace(/:\d+$/, '')),
+					);
+					if (frame === shown) choose.setAttribute('aria-current', 'true');
+					const { skipped, parent } = frames[frame]!;
+					const gap = parent !== undefined && skipped > 0;
+					return [
+						el('li', {}, choose),
+						...(gap ? [el('li', { class: 'muted' }, `(${count(skipped, 'call')} without values)`)] : []),
+					];
+				}),
+			);
+			variableList.replaceChildren();
+			append(variableList, variables(shown));
+		}
+
+		controls.back.dataset.tip = 'Left arrow key';
+		controls.next.dataset.tip = 'Right arrow key';
+		controls.skipBack.dataset.tip = `To the previous yellow line${after[followed]!.length > 0 ? ` or ${thePoint}` : ''}`;
+		controls.skipNext.dataset.tip = `To the next yellow line or ${thePoint}`;
+		const { backOver, back, home, next, nextOver, skipBack, skipNext } = controls;
+		const canSkip = earlier.length > 0;
+		const root = el(
+			'div',
+			{ class: 'stepper', role: 'group', tabindex: '-1', 'aria-label': 'Step through the code' },
+			el(
+				'div',
+				{ class: 'code' },
+				el('div', { class: 'function' }, title, file, el('label', {}, inline, ' Show values in the code')),
+				code,
+			),
+			el(
+				'div',
+				{ class: 'controls' },
+				canSkip && skipBack,
+				backOver,
+				back,
+				isShared ? el('div', { class: 'fork' }, home, toggle) : home,
+				next,
+				nextOver,
+				canSkip && skipNext,
+			),
+			el('div', { class: 'timeline' }, track, isShared && el('div', { class: 'ends' }, ends)),
+			!isShared && el('p', { class: 'muted only' }, 'Only ', version(followed), ' gets here in this recording.'),
+			el(
+				'div',
+				{ class: 'panes' },
+				el('section', { class: 'frames' }, el('h6', {}, 'Call stack'), frameList),
+				el('section', {}, el('h6', {}, 'Variables in this function'), variableList),
+			),
+		);
+		root.addEventListener('keydown', (event) => {
+			if (event.target === slider || event.target === inline || event.altKey || event.ctrlKey || event.metaKey) return;
+			const direction = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : undefined;
+			if (!direction) return;
+			event.preventDefault();
+			const time = event.shiftKey ? over(direction) : now + direction;
+			go(time);
+			// The button of a frame is a new one now.
+			if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+		});
+		update();
+		// It has no size before it's in the page.
+		requestAnimationFrame(showMarkedLine);
+		return root;
+	}
+
 	function testDraft(test: string[]): HTMLElement {
 		return el(
 			'details',
@@ -483,7 +1397,7 @@ export function renderReport(data: ReportData): void {
 		].filter(Boolean);
 		const steps = finding.pathLength;
 		return [
-			findingDiff(finding),
+			finding.replay ? [stepper(finding, finding.replay), changedNote(finding)] : findingDiff(finding),
 			finding.reason && el('p', {}, sentence(capitalized(finding.reason), true), '.'),
 			finding.error !== undefined && el('p', {}, 'The error is ', el('code', {}, finding.error)),
 			finding.leadsTo &&
@@ -495,9 +1409,9 @@ export function renderReport(data: ReportData): void {
 					': ',
 					el('code', {}, finding.leadsTo.error),
 				),
-			finding.tooLate !== undefined && el('p', {}, sentence(capitalized(finding.tooLate)), '.'),
+			finding.tooLate !== undefined && !finding.replay && el('p', {}, sentence(capitalized(finding.tooLate)), '.'),
 			finding.doubt && el('p', {}, 'This is likely not a bug: ', sentence(finding.doubt.reason), '.'),
-			finding.values && valueDiffs(finding.values, finding.aboutValues ?? ''),
+			!finding.replay && finding.values && valueDiffs(finding.values, finding.aboutValues ?? ''),
 			el('h5', {}, 'What to do next'),
 			el('p', {}, sentence(finding.next, true)),
 			finding.consequenceOf !== undefined &&
@@ -506,8 +1420,8 @@ export function renderReport(data: ReportData): void {
 			finding.test && testDraft(finding.test),
 			el(
 				'details',
-				{ class: 'more-about', ...(steps <= LONGEST_OPEN_STACK && { open: '' }) },
-				el('summary', {}, `Call stack (${count(steps, 'step')})`),
+				{ class: 'more-about', ...(steps <= LONGEST_OPEN_STACK && !finding.replay && { open: '' }) },
+				el('summary', {}, `${finding.replay ? 'Whole call stack' : 'Call stack'} (${count(steps, 'step')})`),
 				finding.path.some((step) => typeof step === 'object' && 'async' in step) &&
 					el(
 						'p',

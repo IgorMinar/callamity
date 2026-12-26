@@ -1,6 +1,6 @@
 /**
  * The logo: a broken "C". Its two halves are the two executions, and the crack between them is the place where they
- * diverge. The colors are those of the two versions in reports.
+ * diverge. The colors are those of the two versions in reports, with the problem on top.
  */
 const SHAPES = `<path class="a" d="M2.55 14.25A14.95 14.95 0 0 1 29.18 6.8L22.47 12.04A6.44 6.44 0 0 0 11.13 14.52L5.71 11.39L5.91 16.19Z"/><path class="b" d="M2.49 17.1A14.95 14.95 0 0 0 29.18 25.2L22.47 19.96A6.44 6.44 0 0 1 11.11 17.4L8.4 15.83L8.6 20.63Z"/>`;
 

@@ -208,29 +208,49 @@ export class Recorder implements TraceSink {
 		};
 
 		const resolve = (step: RawStep, caller: number): ObservedStep[] => {
+			const { at } = step;
 			switch (step.type) {
 				case 'seen': {
 					const place = find(step.probe);
 					// The default values of parameters are evaluated before the call starts, so they seem to be in its caller.
 					if (place?.id !== caller) return [];
 					const { start, end } = place;
-					const { value } = step;
+					const { value, properties } = step;
 					const fn = step.fn === undefined ? undefined : functionOf(step.fn);
-					return [{ type: 'seen', start, end, ...(value !== undefined && { value }), ...(fn && { fn }) }];
+					return [
+						{
+							type: 'seen',
+							at,
+							start,
+							end,
+							...(value !== undefined && { value }),
+							...(fn && { fn }),
+							...(properties !== undefined && { properties }),
+						},
+					];
 				}
 				case 'ran': {
 					const fn = functionOf(step.fn);
-					return [fn ? { type: 'ran', fn } : { type: 'dispatched' }];
+					return [fn ? { type: 'ran', at, fn } : { type: 'dispatched', at }];
 				}
 				default:
 					return [step];
 			}
 		};
-		return observers.flatMap(({ calls }) =>
-			calls.flatMap(({ fn, callers, steps }) => {
+		return observers.flatMap(({ calls }, agent) =>
+			calls.flatMap(({ fn, callers, steps, at, parent }) => {
 				const textHash = textHashOf(fn);
 				if (cut.has(textHash)) return [];
-				return [{ fn: textHash, callers: callers.map(textHashOf), steps: steps.flatMap((step) => resolve(step, fn)) }];
+				return [
+					{
+						fn: textHash,
+						agent,
+						at,
+						...(parent !== undefined && { parent }),
+						callers: callers.map(textHashOf),
+						steps: steps.flatMap((step) => resolve(step, fn)),
+					},
+				];
 			}),
 		);
 	}
@@ -484,12 +504,13 @@ class AgentRecorder implements TraceConnection {
 
 	#adapt(event: TraceEvent | SeenEvent): TraceEvent | SeenEvent {
 		if (event.type === 'seen') {
-			const { value, fn } = event;
+			const { value, fn, properties } = event;
 			return {
 				type: 'seen',
 				probe: this.#toRecordingId(event.probe),
 				...(value !== undefined && { value: this.#callbacks.toOriginalUrl(value) }),
 				...(fn !== undefined && { fn: this.#toRecordingId(fn) }),
+				...(properties !== undefined && { properties: this.#callbacks.toOriginalUrl(properties) }),
 			};
 		}
 		if (event.type === 'caught' && event.error) {

@@ -147,7 +147,13 @@ start();`;
 			cleanups.push(close);
 			const page = await context.newPage();
 			await page.goto(pathToFileURL(html).href);
-			await page.locator('.value .change.a', { hasText: '<p#new>' }).first().waitFor();
+			const stepper = page.locator('.stepper');
+			await stepper.locator('.change.a', { hasText: '<p#new>' }).first().waitFor();
+			expect(await stepper.locator('.name').first().innerText()).toBe('Breaking point in start');
+			// The value that it got from there already differed.
+			await stepper.getByRole('button', { name: 'Previous value that differs' }).click();
+			expect(await stepper.locator('.name').first().innerText()).toBe('In find');
+			expect(await stepper.locator('.variables').innerText()).toContain('"#new"');
 		},
 	);
 

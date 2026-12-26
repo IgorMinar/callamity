@@ -12,6 +12,8 @@ import { formatJson } from '../report/json.ts';
 import { enrichReport } from '../report/source-maps.ts';
 import { formatText } from '../report/text.ts';
 import { explain, focusOf } from '../report/explain.ts';
+import { createReplays, type Replay } from '../report/replay.ts';
+import type { Finding } from '../diff/types.ts';
 import type { Observations } from '../record/record.ts';
 import { parseLabel } from '../trace/default-label.ts';
 import { readRecording } from '../trace/recording.ts';
@@ -170,15 +172,21 @@ export async function report(
 	const recordings = [...recordingsA, ...recordingsB];
 	const comparison = { ...(transparent && { transparent }) };
 	const { report: result, trees } = compareWithTrees(recordingsA, recordingsB, comparison);
+	let replays: Map<Finding, Replay> | undefined;
 	const focus = observe ? focusOf(result, recordingsA, recordingsB) : [];
 	if (observe && focus.length > 0) {
 		const comparePaused: ComparePaused = (folders) => {
 			const paused = compareThoroughly(folders.a.map(readRecording), folders.b.map(readRecording), comparison);
 			markTiming(result, paused);
 		};
-		const hashes = focus.flatMap(({ functions }) => functions.map(({ textHash }) => textHash));
+		const hashes = focus.flatMap(({ functions, stack = [] }) =>
+			[...functions, ...stack].map(({ textHash }) => textHash),
+		);
 		const observations = await observe(hashes, comparePaused);
 		explain(result, focus, observations, recordings, options.toOriginalValue);
+		if (htmlFile !== undefined) {
+			replays = createReplays(result, focus, observations, recordings, options.toOriginalValue);
+		}
 	}
 	enrichReport(result, recordings);
 
@@ -189,9 +197,13 @@ export async function report(
 	);
 	if (htmlFile !== undefined) {
 		// It contains source code of the application, so other users of this computer can't read it.
-		writeFileSync(htmlFile, formatHtml(result, { recordings, trees, ...(title !== undefined && { title }) }), {
-			mode: 0o600,
-		});
+		writeFileSync(
+			htmlFile,
+			formatHtml(result, { recordings, trees, ...(replays && { replays }), ...(title !== undefined && { title }) }),
+			{
+				mode: 0o600,
+			},
+		);
 	}
 	if (issuesFile !== undefined) writeFileSync(issuesFile, formatIssues(result, recordings), { mode: 0o600 });
 	return VERDICT_EXIT_CODES[result.verdict];

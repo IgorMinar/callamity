@@ -69,7 +69,7 @@ export const Op = {
 } as const;
 
 /** Number of operands after each code. Indexed by code. */
-export const OP_LENGTH: readonly number[] = [0, 1, 2, 0, 1, 1, 2, 1, 1, 1, 2, 1, 6, 0, 1, 1, 3];
+export const OP_LENGTH: readonly number[] = [0, 1, 2, 0, 1, 1, 2, 1, 1, 1, 2, 1, 6, 0, 1, 1, 4];
 
 export type ControlMessage =
 	/** First message on a connection. */

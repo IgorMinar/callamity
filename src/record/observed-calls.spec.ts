@@ -16,14 +16,29 @@ describe('CallObserver', () => {
 		expect(observer.calls).toEqual([
 			{
 				fn: 1,
+				at: 1,
 				callers: [3],
 				steps: [
-					{ type: 'seen', probe: 5, value: '1' },
-					{ type: 'ran', fn: 2 },
+					{ type: 'seen', probe: 5, value: '1', at: 2 },
+					{ type: 'ran', fn: 2, at: 3 },
 				],
 			},
 		]);
 		expect(observer.isComplete).toBe(true);
+	});
+
+	it('knows which call a call came from, even if there are others between them', () => {
+		const observer = createObserver();
+		observer.add({ type: 'enter', fn: 1 });
+		observer.add({ type: 'enter', fn: 2 });
+		observer.add({ type: 'enter', fn: 1 });
+		observer.add({ type: 'seen', probe: 5 });
+		for (let i = 0; i < 3; i++) observer.add({ type: 'exit' });
+		const [outer, inner] = observer.calls;
+		expect(outer).not.toHaveProperty('parent');
+		expect(inner).toMatchObject({ parent: outer!.at, callers: [2, 1] });
+		// One scale for all of them, so that a report can put them in order.
+		expect([outer!.at, outer!.steps[0]!.at, inner!.at, inner!.steps[0]!.at]).toEqual([1, 2, 3, 4]);
 	});
 
 	it('forgets a function that does too much', () => {

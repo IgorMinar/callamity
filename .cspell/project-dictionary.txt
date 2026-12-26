@@ -1,5 +1,6 @@
 # Custom Dictionary Words
 aeiou
+Callamity
 callees
 CFFIXED
 codegen
@@ -16,6 +17,8 @@ jridgewell
 jscript
 labelledby
 letrec
+linecap
+linejoin
 livescript
 Menlo
 meriyah
@@ -41,11 +44,9 @@ srcdoc
 subresource
 testharness
 tsgolint
+valuetext
 webcompat
 worklets
 xlink
 yuku
 Zstandard
-Callamity
-linecap
-linejoin

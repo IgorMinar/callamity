@@ -1,13 +1,10 @@
-import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { parseWithMeriyah } from '../instrument/parse-meriyah.ts';
 import { instrumentSource } from '../instrument/test-helpers.ts';
-import { installTestRuntime } from '../instrument/test-runtime.ts';
-import type { ObservedCall, ObservedFunction, ObservedStep } from '../record/observed-calls.ts';
-import { functionName } from '../trace/names.ts';
+import type { ObservedCall } from '../record/observed-calls.ts';
 import type { FunctionRef, UnrecordedFunction } from '../diff/types.ts';
-import type { ScriptRecord } from '../trace/types.ts';
 import { findReason, type FoundReason, type Target } from './reason.ts';
+import { observeCode } from './test-observations.ts';
 
 /** Functions that every test can call. Only the ones in `HELPERS` are recorded. */
 const HELPERS = `
@@ -23,69 +20,9 @@ const NOT_RECORDED = `
 	function described(words) { return Object.assign(() => {}, { words }); }
 `;
 
-/** The id of a function that was instrumented, from its code. */
-function functionIdOf(fn: unknown): number | undefined {
-	const [, id] = /__ft[EN]\((\d+)/.exec(Function.prototype.toString.call(fn)) ?? [];
-	return id === undefined ? undefined : Number(id);
-}
-
-/** In the words of the page. */
-function describeValue(value: unknown): string | undefined {
-	if (value === '(too many)') return undefined;
-	if (value === '(callback)') return 'number of a callback';
-	if (Array.isArray(value)) return `Array(${value.length})`;
-	if (typeof value === 'function') return 'words' in value ? String(value.words) : `function ${value.name}`;
-	if (typeof value === 'object' && value !== null) return '{}';
-	return typeof value === 'string' ? JSON.stringify(value) : String(value);
-}
-
 /** Runs some code after a script with the function `f`, and returns the calls of `f`. */
 function observe(source: string, code: string): ObservedCall[] {
-	const { textHash } = instrumentSource(source).functions.find(({ name }) => name === 'f')!;
-	const instrumented = instrumentSource(source, 'script', { focus: [textHash] });
-	const { functions, probes = [] } = instrumented;
-	const script = { hash: 'hash', url: '/app.js', functions } as ScriptRecord;
-	const context = vm.createContext({});
-	const runtime = installTestRuntime(context);
-	context['schedule'] = () => runtime.events.push(['scheduled', 0]);
-	vm.runInContext(NOT_RECORDED, context);
-	vm.runInContext(instrumented.code, context);
-	vm.runInContext(code, context);
-
-	const observed = (id: number): ObservedFunction => {
-		const { line, column, textHash } = functions[id]!;
-		const location = { script: 'hash', url: '/app.js', line, column };
-		return { ref: { name: functionName(script, functions[id]!), location }, textHash };
-	};
-	const calls: ObservedCall[] = [];
-	const stack: (ObservedStep[] | undefined)[] = [];
-	for (const [type, id, value] of runtime.events) {
-		const steps = stack.at(-1);
-		if (type === 'enter') {
-			const fn = functions[id]!;
-			steps?.push({ type: 'ran', fn: observed(id) });
-			const call = { fn: textHash, callers: [], steps: [] };
-			if (fn.name === 'f') calls.push(call);
-			stack.push(fn.name === 'f' ? call.steps : undefined);
-		} else if (type === 'exit') {
-			stack.pop();
-		} else if (type === 'scheduled') {
-			steps?.push({ type: 'scheduled', kind: 'timeout' });
-		} else if (type === 'probe' || type === 'look') {
-			const { fn, start, end } = probes[id]!;
-			const offset = functions[fn]!.start;
-			const text = describeValue(value);
-			const functionId = typeof value === 'function' ? functionIdOf(value) : undefined;
-			steps?.push({
-				type: 'seen',
-				start: start - offset,
-				end: end - offset,
-				...(text !== undefined && { value: text }),
-				...(functionId !== undefined && { fn: observed(functionId) }),
-			});
-		}
-	}
-	return calls;
+	return observeCode(source, code, { focus: ['f'], notRecorded: NOT_RECORDED });
 }
 
 interface Runs {
