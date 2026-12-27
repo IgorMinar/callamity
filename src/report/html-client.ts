@@ -285,14 +285,32 @@ export function renderReport(data: ReportData): void {
 
 	/** One line of a diff. The names have the same width, so that the first difference is the first thing out of line. */
 	function change(name: 'a' | 'b', ...content: Child[]): HTMLElement {
+		return changeRow(name, name === 'a' ? '\u2212' : '+', content);
+	}
+
+	function changeRow(name: 'a' | 'b', sign: string | Element, content: Child[]): HTMLElement {
 		const { a, b } = data.modes;
 		const padding = ' '.repeat(Math.max(a.short.length, b.short.length) - data.modes[name].short.length + 2);
 		return el(
 			'div',
 			{ class: `change ${name}` },
-			el('span', { class: 'sign', 'aria-hidden': 'true' }, name === 'a' ? '\u2212' : '+'),
+			el('span', { class: 'sign', 'aria-hidden': 'true' }, sign),
 			el('span', {}, shortVersion(name), padding, content),
 		);
+	}
+
+	/**
+	 * A line of a diff between two versions that went different ways: the first one goes up and the second one down,
+	 * like the lines of the timeline after the breaking point.
+	 */
+	function forkChange(name: 'a' | 'b', ...content: Child[]): HTMLElement {
+		const namespace = 'http://www.w3.org/2000/svg';
+		const sign = document.createElementNS(namespace, 'svg');
+		sign.setAttribute('viewBox', '0 0 10 10');
+		const line = document.createElementNS(namespace, 'path');
+		line.setAttribute('d', name === 'a' ? 'M1,9 L9,1' : 'M1,1 L9,9');
+		sign.append(line);
+		return changeRow(name, sign, content);
 	}
 
 	function editorLinks(text: RichText): Child[] {
@@ -730,7 +748,11 @@ export function renderReport(data: ReportData): void {
 			const subject = [assigns && [el('code', {}, assigns.name), ' = '], el('code', {}, text)];
 			if (!row?.isDifferent) return [prefix, subject, ' is ', valueText(step.value)];
 			const [a, b] = [row.a!.value!, row.b!.value!];
-			return [subject, ' is:', el('div', { class: 'changes' }, change('a', valueText(a)), change('b', valueText(b)))];
+			return [
+				subject,
+				' is:',
+				el('div', { class: 'changes' }, forkChange('a', valueText(a)), forkChange('b', valueText(b))),
+			];
 		}
 
 		/** A name in the code, with what is known about it at this time. */
@@ -890,7 +912,7 @@ export function renderReport(data: ReportData): void {
 				'div',
 				{ class: 'note effect' },
 				el('strong', { class: 'role' }, 'Effect'),
-				el('div', { class: 'changes' }, change('a', a), change('b', b)),
+				el('div', { class: 'changes' }, forkChange('a', a), forkChange('b', b)),
 			);
 			return { ...(step && { step }), effect };
 		}

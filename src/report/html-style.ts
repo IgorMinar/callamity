@@ -372,6 +372,17 @@ table.steps .version {
 .change.b .sign {
 	color: var(--b);
 }
+.change .sign svg {
+	width: 0.7em;
+	height: 0.7em;
+	overflow: visible;
+}
+.change .sign path {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+	stroke-linecap: round;
+}
 .change ul {
 	margin: 0;
 	padding-left: 1.2rem;

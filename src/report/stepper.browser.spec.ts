@@ -99,9 +99,15 @@ describe.each([
 		expect(await markedLine(stepper)).toBe('9');
 		expect(await position(stepper)).toBe('At the breaking point');
 		expect(await stepper.locator('.note').allInnerTexts()).toEqual([
-			expect.stringMatching(/^Cause\s*total > limits\.max is:\s*−\s*native\s+true\s*\+\s*wf\s+false$/),
-			expect.stringMatching(/^Effect\s*−\s*native\s+calls show\s*\+\s*wf\s+doesn't call show$/),
+			expect.stringMatching(/^Cause\s*total > limits\.max is:\s*native\s+true\s*wf\s+false$/),
+			expect.stringMatching(/^Effect\s*native\s+calls show\s*wf\s+doesn't call show$/),
 		]);
+		// The same fork as on the timeline: the first version goes up, the second one down.
+		expect(
+			await stepper
+				.locator('.note .change .sign path')
+				.evaluateAll((lines) => lines.map((line) => line.getAttribute('d'))),
+		).toEqual(['M1,9 L9,1', 'M1,1 L9,9', 'M1,9 L9,1', 'M1,1 L9,9']);
 		expect(await stepper.locator('.frames button code').allInnerTexts()).toEqual(['open', 'start']);
 		expect(await isDisabled(stepper, 'Go to the breaking point')).toBe(true);
 		expect(problems).toEqual([]);
