@@ -8,6 +8,8 @@ import { STYLE } from './html-style.ts';
 import { INLINE_LOGO, LOGO } from './logo.ts';
 import type { Replay } from './replay.ts';
 import { ReportView } from './report-view.ts';
+import { formatText } from './text.ts';
+import { printable } from '../trace/names.ts';
 
 export type { EditorOptions, TreeLine } from './html-data.ts';
 
@@ -70,12 +72,28 @@ export function formatHtml(report: DiffReport, options: HtmlReportOptions = {}):
 </head>
 <body>
 <header>${INLINE_LOGO}</header>
-<main><noscript>Turn on JavaScript to see this report.</noscript></main>
+<main>${staticReport(report, options)}</main>
 <script type="application/json" id="data">${embeddedJson(data)}</script>
 <script>${script}</script>
 </body>
 </html>
 `;
+}
+
+/**
+ * What the page shows until its script runs. Some viewers never run it, such as the preview of a file on an iPhone and
+ * Quick Look on a Mac, so this has the report as text.
+ */
+function staticReport(report: DiffReport, { title, recordings = [] }: HtmlReportOptions): string {
+	const heading = title === undefined ? '' : `<h1>${escapeHtml(printable(title))}</h1>`;
+	const text = formatText(report, { recordings });
+	return `<div id="static">${heading}<p class="kind">${TOOL_TITLE} execution comparison report, as text</p>
+<p class="muted">This viewer doesn't run JavaScript, so this is the text version of the report. To step through the code, open the file in a browser on a computer. The preview of a file on an iPhone or iPad can't show that.</p>
+<pre>${escapeHtml(text)}</pre></div>`;
+}
+
+function escapeHtml(text: string): string {
+	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
 /** Without a `<`, nothing in the data can end the script element or start a comment. */

@@ -21,6 +21,8 @@ import type {
  * and as `href` attributes that html-data.ts has checked.
  */
 export function renderReport(data: ReportData): void {
+	// The text version is only for viewers that don't run this script.
+	document.getElementById('static')?.remove();
 	const FINDINGS_AT_ONCE = 50;
 	const TREE_ROWS_AT_ONCE = 100;
 	const CALLERS_IN_TREE = 8;

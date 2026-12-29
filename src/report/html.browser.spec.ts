@@ -60,12 +60,13 @@ describe.each([
 		options: HtmlReportOptions = { recordings, trees: shopTrees() },
 		viewport: { width: number; height: number } = DESKTOP,
 		colorScheme: 'light' | 'dark' = 'light',
+		javaScriptEnabled = true,
 	): Promise<Page> {
 		const file = path.join(folder, 'report.html');
 		await writeFile(file, formatHtml(enrichReport(report, options.recordings ?? recordings), options));
 		const url = pathToFileURL(file).href;
 
-		page = await browser.newPage({ viewport, colorScheme });
+		page = await browser.newPage({ viewport, colorScheme, javaScriptEnabled });
 		problems = [];
 		page.on('pageerror', (error) => problems.push(error.message));
 		page.on('console', (message) => problems.push(message.text()));
@@ -198,6 +199,30 @@ describe.each([
 			expect(overflow, `with a font size of ${fontSize}`).toBeLessThanOrEqual(0);
 		}
 		expect(await page.evaluate(lowContrastTexts)).toEqual([]);
+		expect(problems).toEqual([]);
+	});
+
+	it('is the report as text in a viewer that runs no script, such as the preview of a file on a phone', async () => {
+		const hostile = `</script><img src=x onerror="alert(1)"><b>bold</b>&lt;`;
+		const report = divergedReport();
+		report.a.label = hostile;
+		const options = { recordings, trees: shopTrees(), title: `Shop ${hostile}` };
+		const page = await open(report, options, PHONE, 'light', false);
+		expect(await page.locator('h1').innerText()).toBe(`Shop ${hostile}`);
+		const text = await page.locator('#static pre').innerText();
+		expect(text).toContain('verdict: diverged');
+		expect(text).toContain('#1 ');
+		expect(text).toContain(hostile);
+		expect(await page.locator('img, b').count()).toBe(0);
+		// The lines wrap, so that the page is as wide as the phone.
+		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
+		expect(problems).toEqual([]);
+
+		// A browser shows the report itself instead.
+		await page.close();
+		const withScript = await open(report, options, PHONE);
+		await expect.poll(() => withScript.locator('#summary').count()).toBe(1);
+		expect(await withScript.locator('#static').count()).toBe(0);
 		expect(problems).toEqual([]);
 	});
 

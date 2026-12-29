@@ -67,7 +67,7 @@ export default async (page) => {
 callamity compare http://localhost:3000 http://localhost:4000 --scenario checkout.mjs --html report.html
 ```
 
-- `--html <file>` writes a report that works offline, and `--title Checkout` gives it a heading.
+- `--html <file>` writes a report that works offline, and `--title Checkout` gives it a heading. It needs a browser: a viewer that doesn't run JavaScript, such as the preview of a file on an iPhone, shows the text report instead.
 - `--json` prints everything for other tools.
 - `--label-a native --label-b "web fragment (wf)"` gives the versions names. Reports then use them instead of A and B. The part in parentheses is optional: a shortcut for places with little room, such as the lines of a diff.
 - `--issues <file>` writes a bug report in Markdown for each likely bug, see [File an issue](#file-an-issue).

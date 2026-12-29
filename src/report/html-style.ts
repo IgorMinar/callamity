@@ -119,6 +119,18 @@ input[type='search'] {
 button {
 	cursor: pointer;
 }
+#static {
+	padding-top: 1.25rem;
+}
+#static h1 {
+	margin: 0;
+}
+#static pre {
+	margin-top: 1.25rem;
+	font-size: 0.8rem;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 main > section {
 	margin-top: 2rem;
 }
